@@ -2,7 +2,7 @@
 
 [TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot) 的 Spotify 插件。
 
-用 `sp_dc` cookie 换取 web-player token 访问 Spotify：元数据/搜索走公开 Web API，
+用 `sp_dc` cookie 换取 web-player token 访问 Spotify：元数据/搜索走 Pathfinder GQL，
 歌词走 color-lyrics，音频走 Widevine（track-playback → storage-resolve → 本地构造
 PSSH → license → CENC 解密），解密后的 AAC/MP4 经宿主的 `media` 能力落盘上传。
 
@@ -48,7 +48,7 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 ### sp_dc
 
 登录 open.spotify.com 后从浏览器 Cookie 里取 `sp_dc`，填进配置或用
-`/login spotify token` 提交（宿主会持久化到 KV，优先级高于配置文件）。失效时
+`/login spotify token` 提交（凭据写回配置文件并保存到 KV，KV 中的值优先于配置文件）。失效时
 `auth.status` 会报未登录，宿主暂停下载并提醒管理员。
 
 ### Widevine 设备（.wvd）

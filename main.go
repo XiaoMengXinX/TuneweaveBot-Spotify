@@ -74,7 +74,6 @@ func init() {
 				"git.gay",
 				"*.scdn.co",
 				"*.spotifycdn.com",
-				"*.audio-fa.scdn.co",
 			},
 			ConfigSchema: []pluginsdk.ConfigField{
 				{Key: "sp_dc", Type: "string", Default: "", Secret: true, Comment: "登录 open.spotify.com 后 Cookie 中的 sp_dc，用 /login spotify token 也可提交"},

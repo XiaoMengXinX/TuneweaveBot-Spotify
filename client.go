@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	widevine "github.com/iyear/gowidevine"
@@ -38,11 +37,10 @@ type apiClient struct {
 	device *widevine.Device
 	kv     kvStore
 
-	mu          sync.Mutex
 	auth        WebAuth
 	tokenExpiry time.Time
 
-	log func(level, message string) // 当前调用的宿主日志，由 handle 设置
+	log func(level, message string) // 宿主日志，由 initPlugin 设置
 }
 
 // kvStore 是宿主 KV，用于在实例间共享 web token。
@@ -78,12 +76,10 @@ func (c *apiClient) tokenOwner() string {
 
 func tokenFresh(expiry time.Time) bool { return time.Now().Before(expiry.Add(-60 * time.Second)) }
 
-func (c *apiClient) configured() bool { return c != nil && c.spDC != "" }
+func (c *apiClient) configured() bool { return c.spDC != "" }
 
 // webAuth 返回缓存的 web-player 凭据，临近过期时刷新。
 func (c *apiClient) webAuth(ctx context.Context) (WebAuth, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.auth.Bearer != "" && tokenFresh(c.tokenExpiry) {
 		return c.auth, nil
 	}
@@ -213,9 +209,7 @@ func (c *apiClient) pathfinderOnce(ctx context.Context, auth WebAuth, operation,
 }
 
 func (c *apiClient) dropToken() {
-	c.mu.Lock()
 	c.auth = WebAuth{}
-	c.mu.Unlock()
 	_ = c.kv.KVDelete(tokenKVKey)
 }
 
@@ -373,9 +367,6 @@ func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) 
 }
 
 func (c *apiClient) search(ctx context.Context, keyword string, limit, offset int) ([]apiTrack, int, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 20
-	}
 	var resp struct {
 		Data struct {
 			SearchV2 struct {

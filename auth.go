@@ -61,9 +61,6 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.spDC = credential
 	client.dropToken()
-	if credential == "" {
-		return nil
-	}
 	if err := c.KVSet("sp_dc", []byte(credential)); err != nil {
 		c.Log(pluginsdk.LevelWarn, "保存 sp_dc 失败: "+err.Error())
 	}

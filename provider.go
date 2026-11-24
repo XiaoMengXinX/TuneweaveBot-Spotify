@@ -8,7 +8,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-// qualityBitrate 是优先音质，0 表示取最高可用（约 AAC 256k）。
+// qualityBitrate 是优先音质（kbps），Free 账号会回落到更低码率。
 const qualityBitrate = 256
 
 // provider 实现 pluginsdk.Provider 及其搜索、歌词、元数据、归一化能力。

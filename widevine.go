@@ -135,11 +135,8 @@ func resolveMP4Files(ctx context.Context, hc *http.Client, auth WebAuth, trackID
 	return files, nil
 }
 
-// selectMP4 选出不超过首选码率的最高档文件（0 表示最高）。
+// selectMP4 选出不超过首选码率的最高档文件，files 已按码率从高到低排序。
 func selectMP4(files []wvFile, preferredBitrate int) wvFile {
-	if preferredBitrate <= 0 {
-		return files[0] // already sorted high→low
-	}
 	target := preferredBitrate * 1000
 	best := files[0]
 	for _, f := range files {
@@ -153,9 +150,6 @@ func selectMP4(files []wvFile, preferredBitrate int) wvFile {
 
 // selectMP4Candidates 返回首选文件及更低码率的回落项：Free 账号拿不到 256k license。
 func selectMP4Candidates(files []wvFile, preferredBitrate int) []wvFile {
-	if len(files) == 0 {
-		return nil
-	}
 	selected := selectMP4(files, preferredBitrate)
 	candidates := []wvFile{selected}
 	for _, file := range files {
@@ -348,7 +342,7 @@ func downloadAndDecryptMP4(c *pluginsdk.Context, keys []*widevine.Key, cdnURL st
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind output scratch file: %w", err)
 	}
-	// dst 是 media sink，每次 Write 都是一次 base64 host-call，大块拷贝减少调用次数。
+	// dst 是 media sink，每次 Write 都是一次 host-call，大块拷贝减少调用次数。
 	// 包一层 Reader，避免 *os.File 的 WriteTo 绕过这里的缓冲区。
 	if _, err := io.CopyBuffer(dst, struct{ io.Reader }{out}, make([]byte, 512<<10)); err != nil {
 		return fmt.Errorf("write decrypted output: %w", err)
@@ -447,7 +441,7 @@ func describeFiles(files []wvFile) string {
 }
 
 // DownloadAndDecrypt 把解密后的 MP4(AAC) 写入 dst，返回实际码率（bps）。
-// preferredBitrate 单位 kbps，0 表示最高；失败时依次尝试更低码率。
+// preferredBitrate 单位 kbps；失败时依次尝试更低码率。
 func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Client, auth WebAuth, device *widevine.Device, trackID string, preferredBitrate int, opts pluginsdk.DownloadOptions, dst io.Writer) (bitrate int, err error) {
 	files, err := resolveMP4Files(ctx, hc, auth, trackID)
 	if err != nil {
@@ -464,9 +458,6 @@ func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Clie
 		}
 	}()
 	for _, file := range candidates {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
 		cdnURL, resolveErr := storageResolveMP4(ctx, hc, auth, file.FileID, file.Format)
 		if resolveErr != nil {
 			attemptErrs = append(attemptErrs, fmt.Errorf("%dk storage-resolve: %w", file.Bitrate/1000, resolveErr))

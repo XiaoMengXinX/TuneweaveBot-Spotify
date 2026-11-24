@@ -6,7 +6,6 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,9 +99,6 @@ type WebTokenResult struct {
 
 // WebTokenFromCookie 用 sp_dc cookie 换取 web-player access token。
 func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*WebTokenResult, error) {
-	if spDC == "" {
-		return nil, errors.New("sp_dc 为空")
-	}
 	res := &WebTokenResult{}
 	add := func(f string, a ...any) { res.Steps = append(res.Steps, fmt.Sprintf(f, a...)) }
 
