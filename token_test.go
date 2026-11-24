@@ -162,11 +162,11 @@ func TestAuthStatus(t *testing.T) {
 			return &WebTokenResult{AccessToken: "t"}, nil
 		}
 		client = newAPIClient(http.DefaultClient, "dc", "US", nil, memKV{})
-		out, err := authStatus(nil)
+		out, err := authenticator{}.Status(nil)
 		if (err != nil) != c.wantErr {
 			t.Fatalf("%s: err = %v", c.name, err)
 		}
-		if err == nil && out.(AuthStatus).Authenticated != c.authed {
+		if err == nil && out.Authenticated != c.authed {
 			t.Fatalf("%s: status = %+v", c.name, out)
 		}
 	}

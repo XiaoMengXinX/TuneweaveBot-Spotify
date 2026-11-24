@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 
@@ -12,24 +11,42 @@ import (
 // qualityBitrate 是优先音质，0 表示取最高可用（约 AAC 256k）。
 const qualityBitrate = 256
 
-func resolve(c *pluginsdk.Context, ref Ref) (any, error) {
+// provider 实现 pluginsdk.Provider 及其搜索、歌词、元数据、归一化能力。
+type provider struct{}
+
+var errNotConfigured = pluginsdk.Fail(pluginsdk.CodeAuthRequired, "未配置 sp_dc，请用 /login spotify token 登录")
+
+func (provider) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	id := matchTrack(text)
+	if id == "" {
+		return nil, nil
+	}
+	ref := makeRef(id)
+	return &ref, nil
+}
+
+func (provider) Canonicalize(_ *pluginsdk.Context, ref pluginsdk.Ref) (pluginsdk.Ref, error) {
+	return makeRef(ref.ID), nil
+}
+
+func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	if !client.configured() {
-		return nil, pluginsdk.Fail("auth_required", "未配置 sp_dc，请用 /login spotify token 登录")
+		return nil, errNotConfigured
 	}
 	if client.device == nil {
-		return nil, pluginsdk.Fail("internal", "Widevine 设备不可用，无法下载音频")
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "Widevine 设备不可用，无法下载音频")
 	}
 	ctx := context.Background()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
-		return nil, err
+		return nil, authRequired(err)
 	}
 
 	sink, err := c.OpenMedia("m4a")
 	if err != nil {
 		return nil, err
 	}
-	opts := &pluginsdk.DownloadOptions{Title: meta.Name, Album: meta.AlbumName}
+	opts := pluginsdk.DownloadOptions{Title: meta.Name, Album: meta.AlbumName}
 	out := &countingWriter{w: sink}
 	// token 被拒只会发生在 license 之前，此时尚未写入 sink，可以安全重试
 	var bitrate int
@@ -39,10 +56,7 @@ func resolve(c *pluginsdk.Context, ref Ref) (any, error) {
 	})
 	if derr != nil {
 		_ = sink.Abort()
-		if errors.Is(derr, errSpDCInvalid) {
-			return nil, derr
-		}
-		return nil, pluginsdk.Fail("internal", derr.Error())
+		return nil, authRequired(derr)
 	}
 	if err := sink.Close(); err != nil {
 		return nil, err
@@ -53,34 +67,29 @@ func resolve(c *pluginsdk.Context, ref Ref) (any, error) {
 	}
 	// 标签补充信息尽力获取，token 不可用时只缺对应字段
 	auth, _ := client.webAuth(ctx)
-	tagPayload, err := json.Marshal(buildTags(ctx, auth, meta))
-	if err != nil {
-		return nil, err
-	}
 
 	// 不设 Size：宿主以落盘后的明文文件大小为准。
-	track := Track{
+	return &pluginsdk.Track{
 		Ref:          makeRef(ref.ID),
 		Title:        meta.Name,
 		Artists:      meta.Artists,
 		Album:        meta.AlbumName,
 		DurationMS:   meta.DurationMs,
 		CoverURL:     meta.CoverURL,
-		AudioURL:     pluginsdk.MediaRef(sink.Token()),
+		AudioURL:     sink.Ref(),
 		Ext:          "m4a",
 		BitRate:      bitrate,
 		ProviderName: displayName,
-		TagFormat:    "id3",
-		TagPayload:   tagPayload,
-	}
-	return map[string]any{"track": track}, nil
+		TagFormat:    pluginsdk.TagFormatID3,
+		TagPayload:   buildTags(ctx, auth, meta),
+	}, nil
 }
 
 // getTrackOrFail 把"曲目不存在"转成宿主可识别的 not_found 错误。
 func getTrackOrFail(ctx context.Context, id string) (*apiTrack, error) {
 	meta, err := client.getTrack(ctx, id)
 	if errors.Is(err, errNotFound) {
-		return nil, pluginsdk.Fail("not_found", "track not found")
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "track not found")
 	}
 	return meta, err
 }
@@ -96,34 +105,34 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func metadata(ref Ref) (any, error) {
+func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
 	if !client.configured() {
-		return nil, pluginsdk.Fail("auth_required", "未配置 sp_dc")
+		return nil, errNotConfigured
 	}
 	meta, err := getTrackOrFail(context.Background(), ref.ID)
 	if err != nil {
-		return nil, err
+		return nil, authRequired(err)
 	}
-	return map[string]any{"track": TrackSummary{
+	return &pluginsdk.TrackSummary{
 		Ref:        makeRef(ref.ID),
 		Title:      meta.Name,
 		Artists:    meta.Artists,
 		Album:      meta.AlbumName,
 		DurationMS: meta.DurationMs,
-	}}, nil
+	}, nil
 }
 
-func searchTracks(_ *pluginsdk.Context, keyword string, limit, offset int) (any, error) {
+func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
 	if !client.configured() {
-		return nil, pluginsdk.Fail("auth_required", "未配置 sp_dc，请用 /login spotify token 登录")
+		return nil, 0, errNotConfigured
 	}
 	items, total, err := client.search(context.Background(), keyword, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, authRequired(err)
 	}
-	out := make([]TrackSummary, 0, len(items))
+	out := make([]pluginsdk.TrackSummary, 0, len(items))
 	for _, it := range items {
-		out = append(out, TrackSummary{
+		out = append(out, pluginsdk.TrackSummary{
 			Ref:        makeRef(it.ID),
 			Title:      it.Name,
 			Artists:    it.Artists,
@@ -131,23 +140,23 @@ func searchTracks(_ *pluginsdk.Context, keyword string, limit, offset int) (any,
 			DurationMS: it.DurationMs,
 		})
 	}
-	return map[string]any{"items": out, "total": total}, nil
+	return out, total, nil
 }
 
-func lyricsFor(_ *pluginsdk.Context, ref Ref) (any, error) {
+func (provider) Lyrics(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
 	if !client.configured() {
-		return nil, pluginsdk.Fail("auth_required", "未配置 sp_dc")
+		return nil, errNotConfigured
 	}
 	ctx := context.Background()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
-		return nil, err
+		return nil, authRequired(err)
 	}
 	lrc, err := client.lyrics(ctx, ref.ID)
 	if err != nil {
-		return nil, err
+		return nil, authRequired(err)
 	}
-	return Lyric{
+	return &pluginsdk.Lyric{
 		LRC:     lrc,
 		Title:   meta.Name,
 		Artists: meta.Artists,

@@ -7,24 +7,11 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
 const base62Charset = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-// tagMetadata 与宿主 tagging.Metadata 结构一致，对应 tag_format "id3"。
-type tagMetadata struct {
-	Title        string            `json:"title"`
-	Artists      []string          `json:"artists"`
-	Album        string            `json:"album"`
-	AlbumArtists []string          `json:"album_artists,omitempty"`
-	Date         string            `json:"date,omitempty"`
-	TrackNumber  int               `json:"track_number,omitempty"`
-	TrackTotal   int               `json:"track_total,omitempty"`
-	DiscNumber   int               `json:"disc_number,omitempty"`
-	Composers    []string          `json:"composers,omitempty"`
-	Copyright    string            `json:"copyright,omitempty"`
-	Custom       map[string]string `json:"custom,omitempty"`
-}
 
 // spclientTrack 是 metadata/4/track 中用于标签的字段。
 type spclientTrack struct {
@@ -53,8 +40,8 @@ type trackCredits struct {
 
 // buildTags 以 GQL 元数据为基础，补充 spclient 的专辑艺人、厂牌、ISRC 等与作曲者。
 // 补充信息只影响标签完整度，获取失败时忽略。
-func buildTags(ctx context.Context, auth WebAuth, meta *apiTrack) tagMetadata {
-	tags := tagMetadata{
+func buildTags(ctx context.Context, auth WebAuth, meta *apiTrack) pluginsdk.Tags {
+	tags := pluginsdk.Tags{
 		Title:       meta.Name,
 		Artists:     meta.Artists,
 		Album:       meta.AlbumName,

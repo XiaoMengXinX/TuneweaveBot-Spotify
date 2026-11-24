@@ -318,7 +318,7 @@ func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, devic
 
 // downloadAndDecryptMP4 由宿主下载密文到 scratch，在插件内解密到另一个 scratch
 // 文件，完全成功后才拷贝到 dst，保证失败时 dst 没有残留，可换码率重试。
-func downloadAndDecryptMP4(c *pluginsdk.Context, keys []*widevine.Key, cdnURL string, opts *pluginsdk.DownloadOptions, dst io.Writer) error {
+func downloadAndDecryptMP4(c *pluginsdk.Context, keys []*widevine.Key, cdnURL string, opts pluginsdk.DownloadOptions, dst io.Writer) error {
 	dl, err := c.DownloadToScratch(cdnURL, opts)
 	if err != nil {
 		return fmt.Errorf("cdn download: %w", err)
@@ -448,19 +448,19 @@ func describeFiles(files []wvFile) string {
 
 // DownloadAndDecrypt 把解密后的 MP4(AAC) 写入 dst，返回实际码率（bps）。
 // preferredBitrate 单位 kbps，0 表示最高；失败时依次尝试更低码率。
-func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Client, auth WebAuth, device *widevine.Device, trackID string, preferredBitrate int, opts *pluginsdk.DownloadOptions, dst io.Writer) (bitrate int, err error) {
+func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Client, auth WebAuth, device *widevine.Device, trackID string, preferredBitrate int, opts pluginsdk.DownloadOptions, dst io.Writer) (bitrate int, err error) {
 	files, err := resolveMP4Files(ctx, hc, auth, trackID)
 	if err != nil {
 		return 0, err
 	}
 
 	candidates := selectMP4Candidates(files, preferredBitrate)
-	c.Log("debug", fmt.Sprintf("spotify: %s 可用 MP4 %d 个，按顺序尝试 %s", trackID, len(files), describeFiles(candidates)))
+	c.Log(pluginsdk.LevelDebug, fmt.Sprintf("spotify: %s 可用 MP4 %d 个，按顺序尝试 %s", trackID, len(files), describeFiles(candidates)))
 	var attemptErrs []error
 	defer func() {
 		// 回落到较低码率时记录前面失败的原因
 		if err == nil && len(attemptErrs) > 0 {
-			c.Log("debug", fmt.Sprintf("spotify: %s 使用 %dk，跳过的码率: %v", trackID, bitrate/1000, errors.Join(attemptErrs...)))
+			c.Log(pluginsdk.LevelDebug, fmt.Sprintf("spotify: %s 使用 %dk，跳过的码率: %v", trackID, bitrate/1000, errors.Join(attemptErrs...)))
 		}
 	}()
 	for _, file := range candidates {

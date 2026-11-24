@@ -18,8 +18,8 @@ bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
 
 构建时把 commit 与构建时间注入插件 manifest（显示在 `/status`），`version.json` 记录版本、
 构建时间、commit 和 sha256。产物经 gzip 压缩，TuneweaveBot 直接加载，把 `spotify.wasm.gz`
-放进插件目录（`[plugins] dir`，默认 `./plugins`）即可；`[plugins] enabled` 非空时需在其中
-加上 `spotify`。
+放进插件目录（`[plugins] dir`，默认 `./plugins`），或在面板的插件页用下载地址安装。接口请求需要
+单独走代理时，在 `[plugins.spotify]` 中设置 `proxy`（如 `socks5://127.0.0.1:1080`）。
 
 ## 发布
 
