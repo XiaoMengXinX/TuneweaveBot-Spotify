@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -14,31 +15,62 @@ import (
 
 var embedDataScript = regexp.MustCompile(`<script\b[^>]*\sid=["']__NEXT_DATA__["'][^>]*>`)
 
-// publicMetadata 只读取公开 embed 页，无法确认曲目信息时由 Metadata 保留原登录错误。
-func (c *apiClient) publicMetadata(ctx context.Context, id string) *pluginsdk.TrackSummary {
+func (provider) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.Track, error) {
+	return client.publicTrack(context.Background(), ref.ID, locale)
+}
+
+func (provider) Recording(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
+	return client.publicMetadata(context.Background(), ref.ID, locale)
+}
+
+func (c *apiClient) publicMetadata(ctx context.Context, id, locale string) (*pluginsdk.TrackSummary, error) {
+	t, err := c.publicTrack(ctx, id, locale)
+	if err != nil {
+		return nil, err
+	}
+	return &pluginsdk.TrackSummary{Ref: t.Ref, Title: t.Title, Artists: t.Artists, DurationMS: t.DurationMS}, nil
+}
+
+var errPublicTrack = pluginsdk.Fail(pluginsdk.CodeNoResult, "Spotify未返回公开曲目信息")
+
+func (c *apiClient) publicTrack(ctx context.Context, id, locale string) (*pluginsdk.Track, error) {
 	if !spotifyID.MatchString(id) {
-		return nil
+		return nil, errPublicTrack
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://open.spotify.com/embed/track/"+id, nil)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	if locale != "" {
+		req.URL.RawQuery = "locale=" + url.QueryEscape(locale)
+		req.Header.Set("Accept-Language", locale)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil
+		return nil, providerError(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return nil, providerError(errRateLimited)
+	case http.StatusNotFound:
+		return nil, errPublicTrack
+	case http.StatusOK:
+	default:
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "Spotify公开曲目信息请求失败: "+resp.Status)
 	}
 	page, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return parseEmbedMetadata(page, id)
+	track := parseEmbedMetadata(page, id)
+	if track == nil {
+		return nil, errPublicTrack
+	}
+	return track, nil
 }
 
-func parseEmbedMetadata(page []byte, id string) *pluginsdk.TrackSummary {
+func parseEmbedMetadata(page []byte, id string) *pluginsdk.Track {
 	start := embedDataScript.FindIndex(page)
 	if start == nil {
 		return nil
@@ -53,11 +85,18 @@ func parseEmbedMetadata(page []byte, id string) *pluginsdk.TrackSummary {
 				State struct {
 					Data struct {
 						Entity struct {
-							Type     string
-							ID       string
-							Name     string
-							Duration int
-							Artists  []struct{ Name string }
+							Type           string
+							ID             string
+							Name           string
+							Duration       int
+							Artists        []struct{ Name string }
+							ReleaseDate    struct{ ISOString string }
+							VisualIdentity struct {
+								Image []struct {
+									URL      string
+									MaxWidth int
+								}
+							}
 						}
 					}
 				}
@@ -79,7 +118,16 @@ func parseEmbedMetadata(page []byte, id string) *pluginsdk.TrackSummary {
 			return nil
 		}
 	}
-	return &pluginsdk.TrackSummary{
+	var cover string
+	var width int
+	for _, image := range track.VisualIdentity.Image {
+		if image.MaxWidth > 0 && (width == 0 || image.MaxWidth < width) && strings.HasPrefix(image.URL, "https://") {
+			cover, width = image.URL, image.MaxWidth
+		}
+	}
+	date, _, _ := strings.Cut(track.ReleaseDate.ISOString, "T")
+	return &pluginsdk.Track{
+		CoverURL: cover, Extra: map[string]string{"release_date": date},
 		Ref:        makeRef(id),
 		Title:      title,
 		Artists:    artists,

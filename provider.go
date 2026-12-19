@@ -124,10 +124,11 @@ func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tr
 			return nil, originalErr
 		}
 	}
-	if summary := client.publicMetadata(ctx, ref.ID); summary != nil {
-		return summary, nil
+	summary, err := client.publicMetadata(ctx, ref.ID, "")
+	if errors.Is(err, errPublicTrack) {
+		return nil, originalErr
 	}
-	return nil, originalErr
+	return summary, err
 }
 
 func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {

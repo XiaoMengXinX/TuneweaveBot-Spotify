@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
 )
 
 const (
@@ -88,5 +90,42 @@ func TestMetadataConfigured(t *testing.T) {
 		} else if got != nil || !reflect.DeepEqual(err, pluginsdk.Fail(pluginsdk.CodeNotFound, "track not found")) {
 			t.Fatalf("got (%+v, %v), want track not found", got, err)
 		}
+	}
+}
+
+func TestRecordingLocale(t *testing.T) {
+	orig := client
+	t.Cleanup(func() { client = orig })
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) *http.Response {
+		if r.URL.Path != "/embed/track/"+metadataID || r.URL.Query().Get("locale") != "zh-TW" || r.Header.Get("Accept-Language") != "zh-TW" || r.Header.Get("Cookie") != "" {
+			t.Fatalf("unexpected locale request: %s", r.URL)
+		}
+		return reply(http.StatusOK, embedPage)
+	})}
+	client = newAPIClient(hc, "expired", "", nil, memKV{})
+	h := plugintest.New(t)
+	for _, action := range []string{"provider.recording", "provider.release"} {
+		var out struct{ Track pluginsdk.Track }
+		err := h.Call(action, map[string]any{"ref": makeRef(metadataID), "locale": "zh-TW"}, nil, &out)
+		if err != nil || out.Track.ID != metadataID || out.Track.DurationMS != 213560 {
+			t.Fatalf("%s = %+v, %v", action, out.Track, err)
+		}
+	}
+	hc.Transport = transportFunc(func(*http.Request) (*http.Response, error) { return nil, errRateLimited })
+	for _, action := range []string{"provider.metadata", "provider.recording", "provider.release"} {
+		client = newAPIClient(hc, "", "", nil, memKV{})
+		err := h.Call(action, map[string]any{"ref": makeRef(metadataID)}, nil, nil)
+		if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeRateLimited {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+}
+
+func TestReleaseMetadata(t *testing.T) {
+	page := strings.Replace(embedPage, `"artists":`, `"releaseDate":{"isoString":"2026-12-01T00:00:00Z"},
+	"visualIdentity":{"image":[{"url":"https://example.com/large","maxWidth":640},{"url":"https://example.com/small","maxWidth":64}]},"artists":`, 1)
+	track := parseEmbedMetadata([]byte(page), metadataID)
+	if track == nil || track.Extra["release_date"] != "2026-12-01" || track.CoverURL != "https://example.com/small" || track.Artists[0] != "Artist, One" {
+		t.Fatalf("release = %+v", track)
 	}
 }
