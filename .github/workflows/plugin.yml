@@ -30,13 +30,13 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             export RELEASE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download"
           fi
-          bash build-plugins.sh
+          ./build.sh
       - uses: actions/upload-artifact@v6
         with:
           name: spotify
           path: |
-            dist/plugins/spotify.wasm.gz
-            dist/plugins/version.json
+            dist/spotify.wasm.gz
+            dist/version.json
           if-no-files-found: error
 
   release:
