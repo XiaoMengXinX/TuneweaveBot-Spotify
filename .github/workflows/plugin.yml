@@ -14,48 +14,29 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: TuneweaveBot-Spotify
     steps:
       - uses: actions/checkout@v6
         with:
-          path: TuneweaveBot-Spotify
-          persist-credentials: false
-      - name: Checkout plugin SDK
-        uses: actions/checkout@v6
-        with:
-          repository: XiaoMengXinX/TuneweaveBot
-          ref: ${{ vars.TUNEWEAVEBOT_REF || 'master' }}
-          path: TuneweaveBot
-          sparse-checkout: pluginsdk
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: TuneweaveBot-Spotify/go.mod
-          cache-dependency-path: TuneweaveBot-Spotify/go.sum
+          go-version-file: go.mod
       - name: Test
         run: |
           GOOS=wasip1 GOARCH=wasm go vet ./...
           go test -race ./...
       - name: Build
-        env:
-          RELEASE_URL: ${{ github.event_name == 'push' && github.ref_type == 'tag' && format('{0}/{1}/releases/latest/download', github.server_url, github.repository) || '' }}
         run: |
-          bash build-plugins.sh
-          if [[ -n "$RELEASE_URL" ]]; then
-            version=$(jq -er .version dist/plugins/version.json)
-            [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
-              echo "::error::Expected tag v$version, got $GITHUB_REF_NAME"
-              exit 1
-            }
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            export RELEASE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download"
           fi
+          bash build-plugins.sh
       - uses: actions/upload-artifact@v6
         with:
           name: spotify
           path: |
-            TuneweaveBot-Spotify/dist/plugins/spotify.wasm.gz
-            TuneweaveBot-Spotify/dist/plugins/version.json
+            dist/plugins/spotify.wasm.gz
+            dist/plugins/version.json
           if-no-files-found: error
 
   release:
@@ -75,9 +56,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          jq -e '.commit == env.GITHUB_SHA' version.json >/dev/null
+          jq -e '.commit == env.GITHUB_SHA and ("v" + .version) == env.GITHUB_REF_NAME' version.json >/dev/null || {
+            echo "::error::Plugin version or commit does not match $GITHUB_REF_NAME ($GITHUB_SHA)"
+            exit 1
+          }
           jq -er '"\(.sha256)  spotify.wasm.gz"' version.json | sha256sum -c -
-          # 只比较稳定版，忽略旧的 plugin 标签。
+          # 补发旧版本时，保留最高稳定版的下载入口。
           versions=$(gh api --paginate "repos/$GH_REPO/releases" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
           newest=$(printf '%s\n' "$versions" "$GITHUB_REF_NAME" | sort -V | tail -1)
