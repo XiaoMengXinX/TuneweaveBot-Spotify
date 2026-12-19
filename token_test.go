@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,6 +30,23 @@ func (m memKV) KVCompareAndSwap(key string, old, value []byte) (bool, error) {
 	}
 	m[key] = value
 	return true, nil
+}
+
+type sharedKV struct {
+	memKV
+	mu sync.Mutex
+}
+
+func (m *sharedKV) KVGet(key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.memKV.KVGet(key)
+}
+
+func (m *sharedKV) KVCompareAndSwap(key string, old, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.memKV.KVCompareAndSwap(key, old, value)
 }
 
 type roundTripFunc func(*http.Request) *http.Response
@@ -416,6 +435,107 @@ func TestRateLimitCleanup(t *testing.T) {
 	})
 }
 
+func TestSharedRefreshByAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		orig := mintWebToken
+		defer func() { mintWebToken = orig }()
+		var calls atomic.Int32
+		release := make(chan struct{})
+		mintWebToken = func(_ context.Context, _ *http.Client, account string) (*WebTokenResult, error) {
+			calls.Add(1)
+			if account == "a" {
+				<-release
+			}
+			return &WebTokenResult{AccessToken: account}, nil
+		}
+		kv := &sharedKV{memKV: memKV{}}
+		check := func(account string) {
+			c := newAPIClient(nil, account, "", nil, kv)
+			if auth, err := c.webAuth(t.Context()); err != nil || auth.Bearer != account {
+				t.Errorf("account=%s auth=%v err=%v", account, auth, err)
+			}
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { check("a") })
+		}
+		synctest.Wait()
+		check("b")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		waiter := newAPIClient(nil, "a", "", nil, kv)
+		if _, err := waiter.webAuth(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		close(release)
+		wg.Wait()
+		check("a")
+		if len(kv.memKV) != 1 || bytes.Contains(kv.memKV[tokenKVKey], []byte(`"b"`)) {
+			t.Fatal("previous account token retained")
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("minted %d times", calls.Load())
+		}
+	})
+}
+
+func TestLoginDuringRefresh(t *testing.T) {
+	origMint, origClient := mintWebToken, client
+	t.Cleanup(func() { mintWebToken, client = origMint, origClient })
+	kv := memKV{}
+	client = newAPIClient(nil, "old", "", nil, kv)
+	mintWebToken = func(_ context.Context, _ *http.Client, account string) (*WebTokenResult, error) {
+		if account == "old" {
+			if _, err := (authenticator{}).Submit(nil, "", "new"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &WebTokenResult{AccessToken: account}, nil
+	}
+	if _, err := client.webAuth(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var saved cachedToken
+	if len(kv) != 1 || json.Unmarshal(kv[tokenKVKey], &saved) != nil || saved.Auth.Bearer != "new" {
+		t.Fatal("late refresh replaced the submitted login")
+	}
+}
+
+func TestCanceledRefreshReleasesLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newTestClient(t, []string{"fresh"}, nil)
+		mint := mintWebToken
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		mintWebToken = func(context.Context, *http.Client, string) (*WebTokenResult, error) {
+			cancel()
+			return &WebTokenResult{AccessToken: "canceled"}, nil
+		}
+		if _, err := c.webAuth(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		mintWebToken = mint
+		start := time.Now()
+		other := *c
+		if auth, err := other.webAuth(t.Context()); err != nil || auth.Bearer != "fresh" || time.Since(start) != 0 {
+			t.Fatalf("auth=%v err=%v elapsed=%v", auth, err, time.Since(start))
+		}
+	})
+}
+
+func TestAbandonedRefreshLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, minted := newTestClient(t, []string{"fresh"}, nil)
+		until := time.Now().Add(time.Second)
+		lease, _ := json.Marshal(cachedToken{Refreshing: map[string]int64{c.tokenOwner(): until.UnixNano()}})
+		_ = c.kv.KVSet(tokenKVKey, lease)
+		auth, err := c.webAuth(t.Context())
+		if err != nil || auth.Bearer != "fresh" || *minted != 1 || time.Now().Before(until) {
+			t.Fatalf("auth=%v err=%v minted=%d", auth, err, *minted)
+		}
+	})
+}
+
 type interruptedCleanup struct {
 	memKV
 	blocked bool
@@ -438,5 +558,41 @@ func TestRetryAfterDuringCleanupFailure(t *testing.T) {
 	kv.blocked = false
 	if !tr.cooldown("new", 0) || len(kv.memKV) != 1 {
 		t.Fatal("pending cleanup did not resume")
+	}
+}
+
+func TestWaitingForRefresh(t *testing.T) {
+	for _, changeAccount := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c, minted := newTestClient(t, []string{"renewed"}, nil)
+			c.kv = &sharedKV{memKV: memKV{}}
+			token := cachedToken{Owner: c.tokenOwner(), Invalid: true}
+			save := func() {
+				raw, _, _ := c.kv.KVGet(tokenKVKey)
+				if ok, err := c.swapToken(raw, token); !ok || err != nil {
+					t.Fatalf("update token: ok=%v err=%v", ok, err)
+				}
+			}
+			token.Refreshing = map[string]int64{token.Owner: time.Now().Add(time.Minute).UnixNano()}
+			save()
+			var auth WebAuth
+			var err error
+			var wg sync.WaitGroup
+			wg.Go(func() { auth, err = c.cachedAuth(t.Context(), true, "") })
+			synctest.Wait()
+			token.Refreshing = nil
+			if changeAccount {
+				token = cachedToken{Owner: "new", Auth: WebAuth{Bearer: "new"}}
+			}
+			save()
+			wg.Wait()
+			if changeAccount {
+				if err == nil || *minted != 0 {
+					t.Fatalf("stale waiter minted for old account: %v", err)
+				}
+			} else if err != nil || auth.Bearer != "renewed" || *minted != 1 {
+				t.Fatalf("recheck after failed refresh: auth=%v err=%v calls=%d", auth, err, *minted)
+			}
+		})
 	}
 }

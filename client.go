@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -56,17 +57,21 @@ func newAPIClient(hc *http.Client, spDC, market string, device *widevine.Device,
 	return &apiClient{http: hc, spDC: strings.TrimSpace(spDC), market: market, device: device, kv: kv}
 }
 
-const tokenKVKey = "web_token"
+const (
+	tokenKVKey    = "web_token"
+	refreshWindow = time.Minute
+)
 
 // mintWebToken 用 sp_dc 换取新的 web-player token，测试中可替换。
 var mintWebToken = WebTokenFromCookie
 
 // cachedToken 是存进 KV 的 web token。下载在临时实例中进行，不共享就要每首歌重新换一次。
 type cachedToken struct {
-	Auth      WebAuth   `json:"auth"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Invalid   bool      `json:"invalid,omitempty"`
-	Owner     string    `json:"owner"` // sp_dc 指纹，换账号后旧 token 作废
+	Auth       WebAuth          `json:"auth"`
+	ExpiresAt  time.Time        `json:"expires_at"`
+	Invalid    bool             `json:"invalid,omitempty"`
+	Owner      string           `json:"owner"`                // sp_dc 指纹
+	Refreshing map[string]int64 `json:"refreshing,omitempty"` // 各账号正在进行的刷新租约
 }
 
 func (c *apiClient) tokenOwner() string {
@@ -74,7 +79,7 @@ func (c *apiClient) tokenOwner() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func tokenFresh(expiry time.Time) bool { return time.Now().Before(expiry.Add(-60 * time.Second)) }
+func tokenFresh(expiry time.Time) bool { return time.Now().Before(expiry.Add(-refreshWindow)) }
 
 func (c *apiClient) configured() bool { return c.spDC != "" }
 
@@ -86,13 +91,29 @@ func (c *apiClient) webAuth(ctx context.Context) (WebAuth, error) {
 // 登录检查可复查已失效的 cookie。请求被拒时，只跳过被拒的那枚 token。
 func (c *apiClient) cachedAuth(ctx context.Context, recheck bool, rejected string) (WebAuth, error) {
 	owner := c.tokenOwner()
+	var waiting bool
 	for {
-		raw, _, err := c.kv.KVGet(tokenKVKey)
+		if err := ctx.Err(); err != nil {
+			return WebAuth{}, err
+		}
+		cached, raw, err := c.readToken()
 		if err != nil {
 			return WebAuth{}, err
 		}
-		var cached cachedToken
-		if json.Unmarshal(raw, &cached) == nil && cached.Owner == owner {
+		now := time.Now()
+		if cached.Refreshing[owner] > now.UnixNano() {
+			select {
+			case <-ctx.Done():
+				return WebAuth{}, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+			waiting = true
+			continue
+		}
+		if waiting && cached.Owner != "" && cached.Owner != owner && cached.Refreshing[owner] == 0 {
+			return WebAuth{}, errors.New("spotify: 等待刷新期间登录账号已变更")
+		}
+		if cached.Owner == owner {
 			if cached.Invalid && !recheck {
 				return WebAuth{}, errSpDCInvalid
 			}
@@ -100,23 +121,74 @@ func (c *apiClient) cachedAuth(ctx context.Context, recheck bool, rejected strin
 				return cached.Auth, nil
 			}
 		}
-		next, err := c.mint(ctx)
-		if err != nil && !errors.Is(err, errSpDCInvalid) {
+		// 用提前刷新的时间窗口限制 mint，实例中断后其他实例可接管。
+		until := now.Add(refreshWindow)
+		if cached.Refreshing == nil {
+			cached.Refreshing = make(map[string]int64)
+		}
+		maps.DeleteFunc(cached.Refreshing, func(_ string, end int64) bool { return end <= now.UnixNano() })
+		cached.Refreshing[owner] = until.UnixNano()
+		ok, err := c.swapToken(raw, cached)
+		if err != nil {
 			return WebAuth{}, err
 		}
-		data, encodeErr := json.Marshal(next)
-		if encodeErr != nil {
-			return WebAuth{}, encodeErr
+		if ok {
+			return c.refreshAuth(ctx, owner, until)
 		}
-		swapped, saveErr := c.kv.KVCompareAndSwap(tokenKVKey, raw, data)
-		if saveErr != nil {
-			c.logf("warn", "spotify: 保存登录状态失败: %v", saveErr)
+	}
+}
+
+func (c *apiClient) readToken() (cachedToken, []byte, error) {
+	raw, found, err := c.kv.KVGet(tokenKVKey)
+	var cached cachedToken
+	if found && json.Unmarshal(raw, &cached) != nil {
+		cached = cachedToken{}
+	}
+	return cached, raw, err
+}
+
+func (c *apiClient) swapToken(raw []byte, next cachedToken) (bool, error) {
+	data, err := json.Marshal(next)
+	if err != nil {
+		return false, err
+	}
+	return c.kv.KVCompareAndSwap(tokenKVKey, raw, data)
+}
+
+func (c *apiClient) refreshAuth(ctx context.Context, owner string, until time.Time) (WebAuth, error) {
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	var result *cachedToken
+	defer func() {
+		if err := c.finishRefresh(owner, until.UnixNano(), result); err != nil {
+			c.logf("warn", "spotify: 保存登录状态失败: %v", err)
 		}
-		if swapped || saveErr != nil {
-			return next.Auth, err
+	}()
+	next, err := c.mint(ctx)
+	if ctx.Err() != nil {
+		return WebAuth{}, ctx.Err()
+	}
+	if err == nil || next.Invalid {
+		result = &next
+	}
+	return next.Auth, err
+}
+
+// 登录提交会替换整条记录。只发布当前租约的结果，并保留其他账号的在途刷新。
+func (c *apiClient) finishRefresh(owner string, until int64, result *cachedToken) error {
+	for {
+		cached, raw, err := c.readToken()
+		if err != nil || cached.Refreshing[owner] != until {
+			return err
 		}
-		// 另一个实例先刷新了状态，读取它的结果。
-		recheck = false
+		delete(cached.Refreshing, owner)
+		if result != nil {
+			result.Refreshing = cached.Refreshing
+			cached = *result
+		}
+		if ok, err := c.swapToken(raw, cached); err != nil || ok {
+			return err
+		}
 	}
 }
 
