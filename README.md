@@ -10,11 +10,11 @@ PSSH → license → CENC 解密），解密后的 AAC/MP4 经宿主的 `media` 
 与音轨时长无关，明文经 `media.*` 流式交给宿主，详见插件开发文档
 [plugins/README.md §9](https://github.com/XiaoMengXinX/TuneweaveBot/blob/master/plugins/README.md)。
 
-登录失效时，宿主可以用公开embed页的曲目信息在YouTube Music查找同一首录音。宿主请求本地化信息时，插件按指定语言读取同一Spotify ID的歌名、艺人和时长。遇到艺人列表可能被截断等情况，宿主通过 `provider.release` 额外获取公开发行日期和封面缩略图。
+同时启用[YouTube Music插件](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic)后，Spotify未登录时，宿主可以用公开embed页的曲目信息查找同一首录音。宿主请求本地化信息时，插件按指定语言读取同一Spotify ID的歌名、艺人和时长。遇到艺人列表可能被截断等情况，宿主通过 `provider.release` 额外获取公开发行日期和封面缩略图。
 
 ## 安装与更新
 
-使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.11)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases)。在管理面板的插件页粘贴以下地址。安装成功后，Bot会等待当前任务完成并自动重载。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/spotify.wasm.gz
@@ -26,9 +26,11 @@ https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/sp
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
+使用Go 1.27.5或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
 
-独立构建和CI通过 `pluginsdk@latest` 选择SDK，在临时模块文件中锁定本次构建的依赖，保留仓库中的 `go.mod` 和 `go.sum`。`version.json` 的 `sdk` 字段记录实际版本。使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`，再按上述命令构建。设置 `GOWORK=off` 可切回独立构建。
+独立构建和CI需要Git和上游仓库的网络访问权限。脚本直接从上游解析一次 `pluginsdk@latest`，在临时模块文件中锁定测试和打包所用的版本，保留仓库中的 `go.mod` 和 `go.sum`。同一标签再次构建时可能选中更新的SDK，可在 `dist/version.json` 的 `sdk` 字段查看实际版本。
+
+使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`。脚本沿用当前工作区，本地SDK的版本标为 `workspace`。执行 `GOWORK=off ./build.sh --check` 可按CI的方式独立构建。
 
 脚本生成 `dist/spotify.wasm`、`dist/spotify.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
@@ -61,7 +63,7 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 `/login spotify token` 提交（凭据写回配置文件并保存到 KV，配置为空时读取 KV）。失效时
 `auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，未安装备用插件时搜索会提示登录，定时检查仍会复核。
 
-同时加载独立的 `youtubemusic` 插件后，登录失效时关键词搜索切换到YouTube Music。指定单曲从Spotify公开的embed页面读取歌名、艺人和时长，宿主核对完整艺人列表、歌名和时长。匹配成功后，YouTube Music仍需返回可用音频。YouTube Music插件1.2.0起，音乐站要求重新加载时会查询同一视频的公开播放器。若仍无法播放，Bot会提示原因。重新登录后恢复Spotify。
+启用备用音源时，登录失效会使关键词搜索切换到YouTube Music。指定单曲需通过[同曲匹配](https://github.com/XiaoMengXinX/TuneweaveBot/blob/master/plugins/README.md#6-登录auth)，并由YouTube Music返回可用音频。上传和缓存归到实际音源。重新登录后恢复Spotify。
 
 同一个接口返回 HTTP 429 后，各实例按 Retry-After 暂停请求。响应未指定等待时间时，直接报告限流。
 
