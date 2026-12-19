@@ -43,7 +43,7 @@ fs_dir = "./plugin-fs"   # 只读挂进沙箱的目录，wvd_path 相对它解�
 [plugins.spotify]
 sp_dc = ""               # open.spotify.com Cookie 里的 sp_dc；留空可用 /login spotify token 提交
 wvd_path = "spotify.wvd" # Widevine L3 设备文件，相对 [plugins] fs_dir
-market = "US"            # 元数据/搜索地区代码
+market = "US"            # 歌词请求的地区代码（ISO 3166-1 alpha-2）
 instances = 2            # 常驻实例数（搜索/匹配），上限 4；下载并发由 [download] concurrency 控制
 ```
 

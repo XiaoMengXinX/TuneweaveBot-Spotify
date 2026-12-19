@@ -80,7 +80,7 @@ func init() {
 			ConfigSchema: []pluginsdk.ConfigField{
 				{Key: "sp_dc", Type: "string", Default: "", Secret: true, Comment: "登录 open.spotify.com 后 Cookie 中的 sp_dc，用 /login spotify token 也可提交"},
 				{Key: "wvd_path", Type: "string", Default: "", Comment: "Widevine L3 设备文件(.wvd)路径，相对 [plugins] fs_dir 只读挂载目录；留空使用内置公开设备（可能被吊销）"},
-				{Key: "market", Type: "string", Default: "US", Comment: "元数据/搜索的地区代码(ISO 3166-1 alpha-2)"},
+				{Key: "market", Type: "string", Default: "US", Comment: "歌词请求的地区代码（ISO 3166-1 alpha-2）"},
 			},
 		},
 		Init:     initPlugin,
