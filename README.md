@@ -23,14 +23,16 @@ bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
 
 ## 发布
 
-推送到 master 后 GitHub Actions 自动测试、构建，并更新固定的
-[plugin](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/tag/plugin) release：
+向 `master` 推送代码、提交PR或手动运行Plugin工作流时，GitHub Actions会检查代码、运行测试并构建WASM。可在对应的Actions运行页面下载 `spotify` Artifact。
 
-- `spotify.wasm.gz`：https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/download/plugin/spotify.wasm.gz
-- `version.json`：`{"version": "...", "build_time": "...", "commit": "...", "sha256": "..."}`
+发布稳定版时，先更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。工作流核对版本号、commit和压缩包的SHA-256后创建Release。补发旧版本时，Latest仍指向最高稳定版本。
 
-发布构建会把这两个地址写入插件 manifest，TuneweaveBot 据此自动检查更新，管理员可一键更新；
-本地构建不带更新地址，不参与自动更新。
+首个版本标签发布后，使用以下地址安装和检查更新。
+
+- [spotify.wasm.gz](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/spotify.wasm.gz)
+- [version.json](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/version.json)
+
+原有[plugin Release](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/tag/plugin)保留ABI v1构建。已安装该版本的用户需要手动安装与宿主ABI匹配的新版插件，才能切换到Latest更新渠道。普通CI构建和默认的本地构建不参与在线更新。
 
 ## 配置
 
