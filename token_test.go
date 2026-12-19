@@ -7,13 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type memKV map[string][]byte
 
+func (m memKV) KVDelete(key string) error              { delete(m, key); return nil }
+func (m memKV) KVList() ([]string, error)              { return slices.Collect(maps.Keys(m)), nil }
 func (m memKV) KVGet(key string) ([]byte, bool, error) { v, ok := m[key]; return v, ok, nil }
 func (m memKV) KVSet(key string, value []byte) error   { m[key] = value; return nil }
 func (m memKV) KVCompareAndSwap(key string, old, value []byte) (bool, error) {
@@ -278,7 +284,7 @@ func TestRejectedCookieIsRecheckedOnlyByStatus(t *testing.T) {
 }
 
 func TestRateLimitSharedByEndpoint(t *testing.T) {
-	for _, delay := range []string{"", "120", "0"} {
+	for _, delay := range []string{"", "120", "0", "invalid", "Sat, 01 Jan 2000 00:00:00 GMT"} {
 		kv := memKV{}
 		calls := 0
 		base := roundTripFunc(func(r *http.Request) *http.Response {
@@ -342,14 +348,95 @@ func TestPartialSearchError(t *testing.T) {
 
 func TestConcurrentRetryAfter(t *testing.T) {
 	kv := memKV{}
-	hc := &http.Client{Transport: limitTransport{kv: kv, base: roundTripFunc(func(*http.Request) *http.Response {
-		kv["retry:example.org/path"] = []byte("9999999999999")
+	calls := 0
+	var hc *http.Client
+	hc = &http.Client{Transport: limitTransport{kv: kv, base: roundTripFunc(func(req *http.Request) *http.Response {
+		calls++
 		res := reply(429, "")
-		res.Header.Set("Retry-After", "10")
+		if calls == 1 {
+			_, _ = hc.Get(req.URL.String())
+			res.Header.Set("Retry-After", "10")
+		} else {
+			res.Header.Set("Retry-After", "120")
+		}
 		return res
 	})}}
-	_, err := hc.Get("https://example.org/path")
-	if !errors.Is(err, errRateLimited) || string(kv["retry:example.org/path"]) != "9999999999999" {
-		t.Fatal("shortened active rate limit")
+	synctest.Test(t, func(t *testing.T) {
+		for range 2 {
+			_, err := hc.Get("https://example.org/path")
+			if !errors.Is(err, errRateLimited) {
+				t.Fatal(err)
+			}
+			time.Sleep(11 * time.Second)
+		}
+		if calls != 2 {
+			t.Fatal("shortened active rate limit")
+		}
+	})
+}
+
+func TestRateLimitCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kv := memKV{
+			"retry:example.org/old": []byte("1"),
+			"retry:example.org/b":   []byte(fmt.Sprint(time.Now().Add(time.Minute).UnixMilli())),
+		}
+		calls := 0
+		hc := &http.Client{Transport: limitTransport{kv: kv, base: roundTripFunc(func(req *http.Request) *http.Response {
+			calls++
+			res := reply(429, "")
+			if req.URL.Path == "/a" {
+				res.Header.Set("Retry-After", time.Now().UTC().Add(10*time.Second).Format(http.TimeFormat))
+			}
+			return res
+		})}}
+		request := func(path string) {
+			_, err := hc.Get("https://example.org/" + path)
+			if !errors.Is(err, errRateLimited) {
+				t.Fatal(err)
+			}
+		}
+		request("a")
+		request("a")
+		request("b")
+		if calls != 1 {
+			t.Fatalf("active deadlines ignored: %d calls", calls)
+		}
+		time.Sleep(10 * time.Second)
+		request("c")
+		request("b")
+		if calls != 2 || len(kv) != 1 || bytes.Contains(kv[retryKey], []byte("example.org/a")) {
+			t.Fatalf("calls=%d kv=%s", calls, kv)
+		}
+		time.Sleep(50 * time.Second)
+		request("b")
+		if calls != 3 || string(kv[retryKey]) != "{}" {
+			t.Fatalf("calls=%d kv=%s", calls, kv)
+		}
+	})
+}
+
+type interruptedCleanup struct {
+	memKV
+	blocked bool
+}
+
+func (kv *interruptedCleanup) KVDelete(key string) error {
+	if kv.blocked {
+		return errors.New("delete failed")
+	}
+	return kv.memKV.KVDelete(key)
+}
+
+func TestRetryAfterDuringCleanupFailure(t *testing.T) {
+	kv := &interruptedCleanup{memKV: memKV{"retry:old": []byte("1")}, blocked: true}
+	tr := limitTransport{kv: kv}
+	tr.cooldown("new", time.Now().Add(time.Minute).UnixMilli())
+	if !tr.cooldown("new", 0) || kv.memKV["retry:old"] == nil {
+		t.Fatal("failed cleanup lost retry state")
+	}
+	kv.blocked = false
+	if !tr.cooldown("new", 0) || len(kv.memKV) != 1 {
+		t.Fatal("pending cleanup did not resume")
 	}
 }

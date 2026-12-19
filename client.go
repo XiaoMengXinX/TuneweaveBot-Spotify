@@ -40,8 +40,10 @@ type apiClient struct {
 	log func(level, message string) // 宿主日志，由 initPlugin 设置
 }
 
-// kvStore 是宿主 KV，用于在实例间共享 web token。
+// kvStore 是宿主 KV，用于在实例间共享登录和限流状态。
 type kvStore interface {
+	KVList() ([]string, error)
+	KVDelete(key string) error
 	KVGet(key string) ([]byte, bool, error)
 	KVSet(key string, value []byte) error
 	KVCompareAndSwap(key string, old, value []byte) (bool, error)
