@@ -10,12 +10,22 @@ PSSH → license → CENC 解密），解密后的 AAC/MP4 经宿主的 `media` 
 与音轨时长无关，明文经 `media.*` 流式交给宿主，详见插件开发文档
 [plugins/README.md §9](https://github.com/XiaoMengXinX/TuneweaveBot/blob/master/plugins/README.md)。
 
+## 安装
+
+使用支持ABI v2的[TuneweaveBot v1.0.0-beta.10](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)或兼容版本。在面板的插件页粘贴以下地址安装，然后重载插件。
+
+```text
+https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/spotify.wasm.gz
+```
+
+从ABI v1升级时，先更新宿主和其他启用的插件，再手动替换旧的Spotify插件。此后Bot通过[version.json](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/version.json)检查更新。
+
 ## 构建
 
-将主仓库检出到同级目录 `../TuneweaveBot`，使用该版本的 `pluginsdk` 和宿主。插件依赖 `kv.cas` 和 `auth_fallback`。
+使用Go 1.26或更高版本。`go.mod` 固定了与ABI v2兼容的 `pluginsdk` 版本。
 
 ```sh
-bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
+GOWORK=off bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
 ```
 
 构建时把 commit 与构建时间注入插件 manifest（显示在 `/status`），`version.json` 记录版本、
@@ -29,12 +39,7 @@ bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
 
 发布稳定版时，先更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。工作流核对版本号、commit和压缩包的SHA-256后创建Release。补发旧版本时，Latest仍指向最高稳定版本。
 
-首个版本标签发布后，使用以下地址安装和检查更新。
-
-- [spotify.wasm.gz](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/spotify.wasm.gz)
-- [version.json](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/version.json)
-
-原有[plugin Release](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/tag/plugin)保留ABI v1构建。已安装该版本的用户需要手动安装与宿主ABI匹配的新版插件，才能切换到Latest更新渠道。普通CI构建和默认的本地构建不参与在线更新。
+普通CI构建和默认的本地构建不参与在线更新。
 
 ## 配置
 
