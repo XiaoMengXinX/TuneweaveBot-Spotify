@@ -1,5 +1,5 @@
-github.com/Eyevinn/mp4ff v0.61.0 h1:uX3GBauEouxuGepRbv15JB7X2RyVyE2EZEfLpgimL6o=
-github.com/Eyevinn/mp4ff v0.61.0/go.mod h1:97zsDIJUiDTYqKpqq/b1K9foamxXmvsgE4GdPrPK3ks=
+github.com/Eyevinn/mp4ff v0.65.0 h1:hvYXgFMVeVR+maOtpQOIbPJ/JkyFBNQEvp8R0WkDXr8=
+github.com/Eyevinn/mp4ff v0.65.0/go.mod h1:97zsDIJUiDTYqKpqq/b1K9foamxXmvsgE4GdPrPK3ks=
 github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219173141-f4c367787fb1 h1:ADn0rg8jBnfOg4p0nYVYJEtLgjoOTTcWeRTrHem4JdU=
 github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0-20261219173141-f4c367787fb1/go.mod h1:cNcEq7IDA/wjcJjY76tuhNNml7SX6qIfFzAqfcNL/Lg=
 github.com/chmike/cmac-go v1.1.0 h1:aF73ZAEx9N2WdQc93DOJ2fMsBDAGqUtuenjMJMb3kEI=
