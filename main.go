@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"net/url"
 
 	widevine "github.com/iyear/gowidevine"
 
@@ -57,6 +58,7 @@ func init() {
 			Code:             providerCode,
 			Media:            true,
 			AuthRequired:     true,
+			AuthFallback:     "youtubemusic",
 			DefaultTagFormat: pluginsdk.TagFormatID3,
 			Commands: []pluginsdk.Command{
 				{Name: "spotify", Description: "使用 Spotify 点歌"},
@@ -116,6 +118,9 @@ func providerError(err error) error {
 	}
 	if errors.Is(err, errSpDCInvalid) {
 		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, err.Error())
+	}
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return ue.Err
 	}
 	return err
 }

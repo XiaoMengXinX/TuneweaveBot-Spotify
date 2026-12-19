@@ -24,13 +24,26 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: TuneweaveBot-Spotify
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          path: TuneweaveBot-Spotify
+      - name: Checkout plugin SDK
+        uses: actions/checkout@v4
+        with:
+          repository: XiaoMengXinX/TuneweaveBot
+          path: TuneweaveBot
+          sparse-checkout: pluginsdk
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: TuneweaveBot-Spotify/go.mod
+          cache-dependency-path: TuneweaveBot-Spotify/go.sum
           cache: true
       - name: Test
         run: GOOS=wasip1 GOARCH=wasm go vet ./... && go test ./...

@@ -25,7 +25,6 @@ func (t limitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			return nil, errRateLimited
 		}
-		_ = t.kv.KVDelete(key)
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
@@ -41,6 +40,19 @@ func (t limitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		until = time.Now().Add(time.Duration(seconds) * time.Second)
 	}
-	_ = t.kv.KVSet(key, []byte(strconv.FormatInt(until.UnixMilli(), 10)))
+	deadline := []byte(strconv.FormatInt(until.UnixMilli(), 10))
+	for {
+		prev, _, err := t.kv.KVGet(key)
+		if err != nil {
+			break
+		}
+		current, _ := strconv.ParseInt(string(prev), 10, 64)
+		if current >= until.UnixMilli() {
+			break
+		}
+		if ok, err := t.kv.KVCompareAndSwap(key, prev, deadline); err != nil || ok {
+			break
+		}
+	}
 	return nil, errRateLimited
 }

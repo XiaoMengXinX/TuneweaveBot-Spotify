@@ -106,20 +106,28 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
-	if !client.configured() {
-		return nil, errNotConfigured
+	ctx := context.Background()
+	originalErr := errNotConfigured
+	if client.configured() {
+		meta, err := getTrackOrFail(ctx, ref.ID)
+		if err == nil {
+			return &pluginsdk.TrackSummary{
+				Ref:        makeRef(ref.ID),
+				Title:      meta.Name,
+				Artists:    meta.Artists,
+				Album:      meta.AlbumName,
+				DurationMS: meta.DurationMs,
+			}, nil
+		}
+		originalErr = providerError(err)
+		if !errors.Is(err, errSpDCInvalid) {
+			return nil, originalErr
+		}
 	}
-	meta, err := getTrackOrFail(context.Background(), ref.ID)
-	if err != nil {
-		return nil, providerError(err)
+	if summary := client.publicMetadata(ctx, ref.ID); summary != nil {
+		return summary, nil
 	}
-	return &pluginsdk.TrackSummary{
-		Ref:        makeRef(ref.ID),
-		Title:      meta.Name,
-		Artists:    meta.Artists,
-		Album:      meta.AlbumName,
-		DurationMS: meta.DurationMs,
-	}, nil
+	return nil, originalErr
 }
 
 func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {

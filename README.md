@@ -12,6 +12,8 @@ PSSH → license → CENC 解密），解密后的 AAC/MP4 经宿主的 `media` 
 
 ## 构建
 
+将主仓库检出到同级目录 `../TuneweaveBot`，使用该版本的 `pluginsdk` 和宿主。插件依赖 `kv.cas` 和 `auth_fallback`。
+
 ```sh
 bash build-plugins.sh   # 输出 dist/plugins/spotify.wasm.gz 与 version.json
 ```
@@ -49,7 +51,9 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 
 登录 open.spotify.com 后从浏览器 Cookie 里取 `sp_dc`，填进配置或用
 `/login spotify token` 提交（凭据写回配置文件并保存到 KV，配置为空时读取 KV）。失效时
-`auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，后续搜索直接提示登录，定时检查仍会复核。
+`auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，未安装备用插件时搜索会提示登录，定时检查仍会复核。
+
+同时加载独立的 `youtubemusic` 插件后，登录失效时关键词搜索切换到YouTube Music。指定单曲从Spotify公开的embed页面读取歌名、艺人和时长，宿主核对匹配结果后使用YouTube Music的音源与缓存。重新登录后恢复Spotify。
 
 同一个接口返回 HTTP 429 后，各实例按 Retry-After 暂停请求。响应未指定等待时间时，直接报告限流。
 

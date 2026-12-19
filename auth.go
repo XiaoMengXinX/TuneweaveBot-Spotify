@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -15,14 +16,14 @@ func (authenticator) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 		return pluginsdk.AuthStatus{}, nil
 	}
 	// 网络错误交给宿主跳过本轮检查。
-	_, err := client.cachedAuth(context.Background(), true)
+	_, err := client.cachedAuth(context.Background(), true, "")
 	switch {
 	case err == nil:
 		return pluginsdk.AuthStatus{Authenticated: true}, nil
 	case errors.Is(err, errSpDCInvalid):
 		return pluginsdk.AuthStatus{}, nil
 	default:
-		return pluginsdk.AuthStatus{}, err
+		return pluginsdk.AuthStatus{}, providerError(err)
 	}
 }
 
@@ -42,12 +43,17 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 	}
 	candidate := *client
 	candidate.spDC = token
-	candidate.auth = WebAuth{}
-	if _, err := candidate.refreshAuth(context.Background()); err != nil {
+	next, err := candidate.mint(context.Background())
+	if err != nil {
 		if errors.Is(err, errSpDCInvalid) {
 			return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 		}
-		return nil, err
+		return nil, providerError(err)
+	}
+	if raw, err := json.Marshal(next); err == nil {
+		if err := client.kv.KVSet(tokenKVKey, raw); err != nil {
+			client.logf("warn", "spotify: 保存登录状态失败: %v", err)
+		}
 	}
 	return &pluginsdk.AuthState{
 		State:      pluginsdk.AuthSuccess,
@@ -58,9 +64,5 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.spDC = credential
-	client.auth = WebAuth{}
-	if err := c.KVSet("sp_dc", []byte(credential)); err != nil {
-		c.Log(pluginsdk.LevelWarn, "保存 sp_dc 失败: "+err.Error())
-	}
-	return nil
+	return c.KVSet("sp_dc", []byte(credential))
 }

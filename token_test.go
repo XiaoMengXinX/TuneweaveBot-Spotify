@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +16,13 @@ type memKV map[string][]byte
 
 func (m memKV) KVGet(key string) ([]byte, bool, error) { v, ok := m[key]; return v, ok, nil }
 func (m memKV) KVSet(key string, value []byte) error   { m[key] = value; return nil }
-func (m memKV) KVDelete(key string) error              { delete(m, key); return nil }
+func (m memKV) KVCompareAndSwap(key string, old, value []byte) (bool, error) {
+	if !bytes.Equal(m[key], old) {
+		return false, nil
+	}
+	m[key] = value
+	return true, nil
+}
 
 type roundTripFunc func(*http.Request) *http.Response
 
@@ -261,7 +269,7 @@ func TestRejectedCookieIsRecheckedOnlyByStatus(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	}
-	if _, err := newInstance().cachedAuth(t.Context(), true); err != nil {
+	if _, err := newInstance().cachedAuth(t.Context(), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if auth, err := newInstance().webAuth(t.Context()); err != nil || auth.Bearer != "renewed" || calls != 2 {
@@ -293,5 +301,55 @@ func TestRateLimitSharedByEndpoint(t *testing.T) {
 		if calls != want {
 			t.Fatalf("Retry-After %q: got %d calls, want %d", delay, calls, want)
 		}
+	}
+}
+
+func TestLateRejectionUsesSharedToken(t *testing.T) {
+	c, minted := newTestClient(t, []string{"old", "fresh"}, nil)
+	other := *c
+	attempts := 0
+	err := c.withToken(t.Context(), func(auth WebAuth) error {
+		attempts++
+		if attempts == 1 {
+			if _, err := other.cachedAuth(t.Context(), false, auth.Bearer); err != nil {
+				t.Fatal(err)
+			}
+			return errTokenRejected
+		}
+		if auth.Bearer != "fresh" {
+			t.Fatal("stale token reused")
+		}
+		return nil
+	})
+	if err != nil || *minted != 2 || attempts != 2 {
+		t.Fatalf("err=%v minted=%d attempts=%d", err, *minted, attempts)
+	}
+	invalid, _ := json.Marshal(cachedToken{Invalid: true, Owner: c.tokenOwner()})
+	_ = c.kv.KVSet(tokenKVKey, invalid)
+	if _, err := c.webAuth(t.Context()); !errors.Is(err, errSpDCInvalid) {
+		t.Fatal("ignored another instance's invalidation")
+	}
+}
+
+func TestPartialSearchError(t *testing.T) {
+	c, _ := newTestClient(t, []string{"valid"}, func(string, *http.Request) *http.Response {
+		return reply(http.StatusOK, `{"data":null,"errors":[{"message":"failed"}]}`)
+	})
+	if _, _, err := c.search(t.Context(), "query", 10, 0); err == nil {
+		t.Fatal("query error treated as empty results")
+	}
+}
+
+func TestConcurrentRetryAfter(t *testing.T) {
+	kv := memKV{}
+	hc := &http.Client{Transport: limitTransport{kv: kv, base: roundTripFunc(func(*http.Request) *http.Response {
+		kv["retry:example.org/path"] = []byte("9999999999999")
+		res := reply(429, "")
+		res.Header.Set("Retry-After", "10")
+		return res
+	})}}
+	_, err := hc.Get("https://example.org/path")
+	if !errors.Is(err, errRateLimited) || string(kv["retry:example.org/path"]) != "9999999999999" {
+		t.Fatal("shortened active rate limit")
 	}
 }

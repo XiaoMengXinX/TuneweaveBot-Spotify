@@ -37,9 +37,6 @@ type apiClient struct {
 	device *widevine.Device
 	kv     kvStore
 
-	auth        WebAuth
-	tokenExpiry time.Time
-
 	log func(level, message string) // 宿主日志，由 initPlugin 设置
 }
 
@@ -47,7 +44,7 @@ type apiClient struct {
 type kvStore interface {
 	KVGet(key string) ([]byte, bool, error)
 	KVSet(key string, value []byte) error
-	KVDelete(key string) error
+	KVCompareAndSwap(key string, old, value []byte) (bool, error)
 }
 
 func newAPIClient(hc *http.Client, spDC, market string, device *widevine.Device, kv kvStore) *apiClient {
@@ -81,63 +78,66 @@ func (c *apiClient) configured() bool { return c.spDC != "" }
 
 // webAuth 返回缓存的 web-player 凭据，临近过期时刷新。
 func (c *apiClient) webAuth(ctx context.Context) (WebAuth, error) {
-	return c.cachedAuth(ctx, false)
+	return c.cachedAuth(ctx, false, "")
 }
 
-// 只有定时登录检查和新登录才重新验证已被拒绝的 cookie。
-func (c *apiClient) cachedAuth(ctx context.Context, recheck bool) (WebAuth, error) {
-	if c.auth.Bearer != "" && tokenFresh(c.tokenExpiry) {
-		return c.auth, nil
-	}
-	if raw, found, err := c.kv.KVGet(tokenKVKey); err == nil && found {
+// 登录检查可复查已失效的 cookie。请求被拒时，只跳过被拒的那枚 token。
+func (c *apiClient) cachedAuth(ctx context.Context, recheck bool, rejected string) (WebAuth, error) {
+	owner := c.tokenOwner()
+	for {
+		raw, _, err := c.kv.KVGet(tokenKVKey)
+		if err != nil {
+			return WebAuth{}, err
+		}
 		var cached cachedToken
-		if json.Unmarshal(raw, &cached) == nil && cached.Owner == c.tokenOwner() {
+		if json.Unmarshal(raw, &cached) == nil && cached.Owner == owner {
 			if cached.Invalid && !recheck {
 				return WebAuth{}, errSpDCInvalid
 			}
-			if cached.Auth.Bearer != "" && tokenFresh(cached.ExpiresAt) {
-				c.auth, c.tokenExpiry = cached.Auth, cached.ExpiresAt
-				c.logf("debug", "spotify: 使用 KV 中缓存的 web token，剩余 %s", time.Until(cached.ExpiresAt).Round(time.Second))
-				return c.auth, nil
+			if cached.Auth.Bearer != "" && cached.Auth.Bearer != rejected && tokenFresh(cached.ExpiresAt) {
+				return cached.Auth, nil
 			}
 		}
+		next, err := c.mint(ctx)
+		if err != nil && !errors.Is(err, errSpDCInvalid) {
+			return WebAuth{}, err
+		}
+		data, encodeErr := json.Marshal(next)
+		if encodeErr != nil {
+			return WebAuth{}, encodeErr
+		}
+		swapped, saveErr := c.kv.KVCompareAndSwap(tokenKVKey, raw, data)
+		if saveErr != nil {
+			c.logf("warn", "spotify: 保存登录状态失败: %v", saveErr)
+		}
+		if swapped || saveErr != nil {
+			return next.Auth, err
+		}
+		// 另一个实例先刷新了状态，读取它的结果。
+		recheck = false
 	}
-	auth, err := c.refreshAuth(ctx)
-	if errors.Is(err, errSpDCInvalid) {
-		c.storeToken(cachedToken{Invalid: true, Owner: c.tokenOwner()})
-	}
-	return auth, err
 }
 
-func (c *apiClient) refreshAuth(ctx context.Context) (WebAuth, error) {
+func (c *apiClient) mint(ctx context.Context) (cachedToken, error) {
 	wt, err := mintWebToken(ctx, c.http, c.spDC)
 	if wt != nil {
 		c.logf("debug", "spotify: 换取 web token: %s", strings.Join(wt.Steps, "；"))
 	}
+	token := cachedToken{Owner: c.tokenOwner()}
 	if err != nil {
-		return WebAuth{}, err
+		token.Invalid = errors.Is(err, errSpDCInvalid)
+		return token, err
 	}
 	if wt.TOTPWarning != "" {
 		c.logf("warn", "spotify: %s", wt.TOTPWarning)
 	}
-	c.auth = WebAuth{Bearer: wt.AccessToken, ClientToken: wt.ClientToken}
+	token.Auth = WebAuth{Bearer: wt.AccessToken, ClientToken: wt.ClientToken}
 	if wt.ExpiresAtMs > 0 {
-		c.tokenExpiry = time.UnixMilli(wt.ExpiresAtMs)
+		token.ExpiresAt = time.UnixMilli(wt.ExpiresAtMs)
 	} else {
-		c.tokenExpiry = time.Now().Add(30 * time.Minute)
+		token.ExpiresAt = time.Now().Add(30 * time.Minute)
 	}
-	c.storeToken(cachedToken{Auth: c.auth, ExpiresAt: c.tokenExpiry, Owner: c.tokenOwner()})
-	return c.auth, nil
-}
-
-func (c *apiClient) storeToken(token cachedToken) {
-	raw, err := json.Marshal(token)
-	if err == nil {
-		err = c.kv.KVSet(tokenKVKey, raw)
-	}
-	if err != nil {
-		c.logf("warn", "spotify: 保存登录状态失败: %v", err)
-	}
+	return token, nil
 }
 
 var (
@@ -157,7 +157,7 @@ func rejectedErr(what string, status int, body []byte) error {
 	return fmt.Errorf("%s HTTP %d: %s: %w", what, status, snippet(body), errTokenRejected)
 }
 
-// withToken 用当前 web-player token 执行 do；token 被拒时丢弃缓存、换新 token 重试一次。
+// withToken 用当前 web-player token 执行 do；token 被拒时换新 token 重试一次。
 // 新 token 有效且非匿名时说明 sp_dc 正常，此时仍失败按普通错误返回，不影响登录状态。
 func (c *apiClient) withToken(ctx context.Context, do func(WebAuth) error) error {
 	auth, err := c.webAuth(ctx)
@@ -168,8 +168,7 @@ func (c *apiClient) withToken(ctx context.Context, do func(WebAuth) error) error
 		return err
 	}
 	c.logf("warn", "spotify: %v，换新 token 后重试", err)
-	c.dropToken()
-	if auth, err = c.webAuth(ctx); err != nil {
+	if auth, err = c.cachedAuth(ctx, false, auth.Bearer); err != nil {
 		return err
 	}
 	if err = do(auth); errors.Is(err, errTokenRejected) {
@@ -232,11 +231,6 @@ func (c *apiClient) pathfinderOnce(ctx context.Context, auth WebAuth, operation,
 		return json.Unmarshal(data, out)
 	}
 	return nil
-}
-
-func (c *apiClient) dropToken() {
-	c.auth = WebAuth{}
-	_ = c.kv.KVDelete(tokenKVKey)
 }
 
 var errNotFound = fmt.Errorf("spotify: 资源不存在")
@@ -394,7 +388,8 @@ func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) 
 
 func (c *apiClient) search(ctx context.Context, keyword string, limit, offset int) ([]apiTrack, int, error) {
 	var resp struct {
-		Data struct {
+		Errors []json.RawMessage `json:"errors"`
+		Data   struct {
 			SearchV2 struct {
 				TracksV2 struct {
 					Items []struct {
@@ -412,6 +407,9 @@ func (c *apiClient) search(ctx context.Context, keyword string, limit, offset in
 		return nil, 0, err
 	}
 	raw := resp.Data.SearchV2.TracksV2.Items
+	if len(resp.Errors) != 0 && raw == nil {
+		return nil, 0, errors.New("spotify: Pathfinder 搜索失败")
+	}
 	items := make([]apiTrack, 0, len(raw))
 	for _, it := range raw {
 		t := it.Item.Data.toAPITrack()
