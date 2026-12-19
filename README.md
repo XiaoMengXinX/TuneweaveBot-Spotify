@@ -10,9 +10,11 @@ PSSH → license → CENC 解密），解密后的 AAC/MP4 经宿主的 `media` 
 与音轨时长无关，明文经 `media.*` 流式交给宿主，详见插件开发文档
 [plugins/README.md §9](https://github.com/XiaoMengXinX/TuneweaveBot/blob/master/plugins/README.md)。
 
+登录失效时，宿主可以用公开embed页的曲目信息在YouTube Music查找同一首录音。宿主请求本地化信息时，插件按指定语言读取同一Spotify ID的歌名、艺人和时长。遇到艺人列表可能被截断等情况，宿主通过 `provider.release` 额外获取公开发行日期和封面缩略图。
+
 ## 安装与更新
 
-使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.11)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/spotify.wasm.gz
@@ -24,12 +26,9 @@ https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/sp
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。`go.mod` 固定了插件SDK版本。在插件仓库根目录执行
+使用Go 1.26或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
 
-```sh
-GOWORK=off go test -race ./...
-./build.sh
-```
+独立构建和CI通过 `pluginsdk@latest` 选择SDK，在临时模块文件中锁定本次构建的依赖，保留仓库中的 `go.mod` 和 `go.sum`。`version.json` 的 `sdk` 字段记录实际版本。使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`，再按上述命令构建。设置 `GOWORK=off` 可切回独立构建。
 
 脚本生成 `dist/spotify.wasm`、`dist/spotify.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
