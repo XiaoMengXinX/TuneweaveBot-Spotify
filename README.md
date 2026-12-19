@@ -53,7 +53,7 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 `/login spotify token` 提交（凭据写回配置文件并保存到 KV，配置为空时读取 KV）。失效时
 `auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，未安装备用插件时搜索会提示登录，定时检查仍会复核。
 
-同时加载独立的 `youtubemusic` 插件后，登录失效时关键词搜索切换到YouTube Music。指定单曲从Spotify公开的embed页面读取歌名、艺人和时长，宿主核对完整艺人列表、歌名和时长。匹配成功后，YouTube Music仍需返回可用音频。遇到 `UNPLAYABLE` 时可展示已有歌曲信息，无法上传新文件。重新登录后恢复Spotify。
+同时加载独立的 `youtubemusic` 插件后，登录失效时关键词搜索切换到YouTube Music。指定单曲从Spotify公开的embed页面读取歌名、艺人和时长，宿主核对完整艺人列表、歌名和时长。匹配成功后，YouTube Music仍需返回可用音频。YouTube Music插件1.2.0起，音乐站要求重新加载时会查询同一视频的公开播放器。若仍无法播放，Bot会提示原因。重新登录后恢复Spotify。
 
 同一个接口返回 HTTP 429 后，各实例按 Retry-After 暂停请求。响应未指定等待时间时，直接报告限流。
 
