@@ -435,6 +435,32 @@ func TestRateLimitCleanup(t *testing.T) {
 	})
 }
 
+func TestGetTrackGraphQLErrors(t *testing.T) {
+	for _, tc := range []struct {
+		body     string
+		wantID   string
+		notFound bool
+	}{
+		{`{"data":null,"errors":[{"message":"failed"}]}`, "", false},
+		{`{"data":{"trackUnion":null},"errors":[{"message":"failed"}]}`, "", false},
+		{`{"data":{"trackUnion":null},"errors":[]}`, "", true},
+		{`{"data":{"trackUnion":{"__typename":"NotFound"}}}`, "", true},
+		{`{"data":{"trackUnion":{"uri":"spotify:track:id"}},"errors":[{"message":"partial"}]}`, "id", false},
+	} {
+		c, _ := newTestClient(t, []string{"valid"}, func(string, *http.Request) *http.Response {
+			return reply(http.StatusOK, tc.body)
+		})
+		track, err := c.getTrack(t.Context(), "id")
+		if tc.wantID != "" {
+			if err != nil || track == nil || track.ID != tc.wantID {
+				t.Errorf("%s: track=%v err=%v", tc.body, track, err)
+			}
+		} else if err == nil || errors.Is(err, errNotFound) != tc.notFound || errors.Is(err, errSpDCInvalid) {
+			t.Errorf("%s: err=%v", tc.body, err)
+		}
+	}
+}
+
 func TestSharedRefreshByAccount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		orig := mintWebToken

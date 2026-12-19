@@ -446,7 +446,8 @@ func pathfinderID(id, uri string) string {
 
 func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) {
 	var resp struct {
-		Data struct {
+		Errors []json.RawMessage `json:"errors"`
+		Data   struct {
 			Track pathfinderTrack `json:"trackUnion"`
 		} `json:"data"`
 	}
@@ -455,6 +456,9 @@ func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) 
 	}
 	t := resp.Data.Track.toAPITrack()
 	if t.ID == "" {
+		if len(resp.Errors) != 0 {
+			return nil, errors.New("spotify: Pathfinder getTrack 查询失败")
+		}
 		return nil, errNotFound
 	}
 	return &t, nil
