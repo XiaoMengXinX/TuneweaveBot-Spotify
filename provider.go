@@ -39,7 +39,7 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	ctx := context.Background()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
-		return nil, authRequired(err)
+		return nil, providerError(err)
 	}
 
 	sink, err := c.OpenMedia("m4a")
@@ -56,7 +56,7 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	})
 	if derr != nil {
 		_ = sink.Abort()
-		return nil, authRequired(derr)
+		return nil, providerError(derr)
 	}
 	if err := sink.Close(); err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tr
 	}
 	meta, err := getTrackOrFail(context.Background(), ref.ID)
 	if err != nil {
-		return nil, authRequired(err)
+		return nil, providerError(err)
 	}
 	return &pluginsdk.TrackSummary{
 		Ref:        makeRef(ref.ID),
@@ -128,7 +128,7 @@ func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) 
 	}
 	items, total, err := client.search(context.Background(), keyword, limit, offset)
 	if err != nil {
-		return nil, 0, authRequired(err)
+		return nil, 0, providerError(err)
 	}
 	out := make([]pluginsdk.TrackSummary, 0, len(items))
 	for _, it := range items {
@@ -150,11 +150,11 @@ func (provider) Lyrics(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyri
 	ctx := context.Background()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
-		return nil, authRequired(err)
+		return nil, providerError(err)
 	}
 	lrc, err := client.lyrics(ctx, ref.ID)
 	if err != nil {
-		return nil, authRequired(err)
+		return nil, providerError(err)
 	}
 	return &pluginsdk.Lyric{
 		LRC:     lrc,

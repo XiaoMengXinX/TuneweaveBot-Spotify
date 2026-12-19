@@ -242,3 +242,56 @@ func TestSnippetSingleLine(t *testing.T) {
 		t.Errorf("长响应应按字符截断，得到 %d 个字符", len([]rune(long)))
 	}
 }
+
+func TestRejectedCookieIsRecheckedOnlyByStatus(t *testing.T) {
+	orig := mintWebToken
+	t.Cleanup(func() { mintWebToken = orig })
+	calls := 0
+	mintWebToken = func(context.Context, *http.Client, string) (*WebTokenResult, error) {
+		calls++
+		if calls == 1 {
+			return nil, errSpDCInvalid
+		}
+		return &WebTokenResult{AccessToken: "renewed"}, nil
+	}
+	kv := memKV{}
+	newInstance := func() *apiClient { return newAPIClient(http.DefaultClient, "dc", "", nil, kv) }
+	for range 3 {
+		if _, err := newInstance().webAuth(t.Context()); !errors.Is(err, errSpDCInvalid) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if _, err := newInstance().cachedAuth(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if auth, err := newInstance().webAuth(t.Context()); err != nil || auth.Bearer != "renewed" || calls != 2 {
+		t.Fatalf("recheck: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestRateLimitSharedByEndpoint(t *testing.T) {
+	for _, delay := range []string{"", "120", "0"} {
+		kv := memKV{}
+		calls := 0
+		base := roundTripFunc(func(r *http.Request) *http.Response {
+			calls++
+			res := reply(429, "")
+			res.Header.Set("Retry-After", delay)
+			return res
+		})
+		for _, path := range []string{"a?x=1", "a?x=2", "b"} {
+			hc := &http.Client{Transport: limitTransport{base: base, kv: kv}}
+			_, err := hc.Get("https://example.org/" + path)
+			if !errors.Is(err, errRateLimited) {
+				t.Fatal(err)
+			}
+		}
+		want := 2
+		if delay == "0" {
+			want = 3
+		}
+		if calls != want {
+			t.Fatalf("Retry-After %q: got %d calls, want %d", delay, calls, want)
+		}
+	}
+}

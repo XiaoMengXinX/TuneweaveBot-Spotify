@@ -66,6 +66,7 @@ var mintWebToken = WebTokenFromCookie
 type cachedToken struct {
 	Auth      WebAuth   `json:"auth"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Invalid   bool      `json:"invalid,omitempty"`
 	Owner     string    `json:"owner"` // sp_dc 指纹，换账号后旧 token 作废
 }
 
@@ -80,18 +81,35 @@ func (c *apiClient) configured() bool { return c.spDC != "" }
 
 // webAuth 返回缓存的 web-player 凭据，临近过期时刷新。
 func (c *apiClient) webAuth(ctx context.Context) (WebAuth, error) {
+	return c.cachedAuth(ctx, false)
+}
+
+// 只有定时登录检查和新登录才重新验证已被拒绝的 cookie。
+func (c *apiClient) cachedAuth(ctx context.Context, recheck bool) (WebAuth, error) {
 	if c.auth.Bearer != "" && tokenFresh(c.tokenExpiry) {
 		return c.auth, nil
 	}
 	if raw, found, err := c.kv.KVGet(tokenKVKey); err == nil && found {
 		var cached cachedToken
-		if json.Unmarshal(raw, &cached) == nil && cached.Owner == c.tokenOwner() &&
-			cached.Auth.Bearer != "" && tokenFresh(cached.ExpiresAt) {
-			c.auth, c.tokenExpiry = cached.Auth, cached.ExpiresAt
-			c.logf("debug", "spotify: 使用 KV 中缓存的 web token，剩余 %s", time.Until(cached.ExpiresAt).Round(time.Second))
-			return c.auth, nil
+		if json.Unmarshal(raw, &cached) == nil && cached.Owner == c.tokenOwner() {
+			if cached.Invalid && !recheck {
+				return WebAuth{}, errSpDCInvalid
+			}
+			if cached.Auth.Bearer != "" && tokenFresh(cached.ExpiresAt) {
+				c.auth, c.tokenExpiry = cached.Auth, cached.ExpiresAt
+				c.logf("debug", "spotify: 使用 KV 中缓存的 web token，剩余 %s", time.Until(cached.ExpiresAt).Round(time.Second))
+				return c.auth, nil
+			}
 		}
 	}
+	auth, err := c.refreshAuth(ctx)
+	if errors.Is(err, errSpDCInvalid) {
+		c.storeToken(cachedToken{Invalid: true, Owner: c.tokenOwner()})
+	}
+	return auth, err
+}
+
+func (c *apiClient) refreshAuth(ctx context.Context) (WebAuth, error) {
 	wt, err := mintWebToken(ctx, c.http, c.spDC)
 	if wt != nil {
 		c.logf("debug", "spotify: 换取 web token: %s", strings.Join(wt.Steps, "；"))
@@ -108,10 +126,18 @@ func (c *apiClient) webAuth(ctx context.Context) (WebAuth, error) {
 	} else {
 		c.tokenExpiry = time.Now().Add(30 * time.Minute)
 	}
-	if raw, err := json.Marshal(cachedToken{Auth: c.auth, ExpiresAt: c.tokenExpiry, Owner: c.tokenOwner()}); err == nil {
-		_ = c.kv.KVSet(tokenKVKey, raw)
-	}
+	c.storeToken(cachedToken{Auth: c.auth, ExpiresAt: c.tokenExpiry, Owner: c.tokenOwner()})
 	return c.auth, nil
+}
+
+func (c *apiClient) storeToken(token cachedToken) {
+	raw, err := json.Marshal(token)
+	if err == nil {
+		err = c.kv.KVSet(tokenKVKey, raw)
+	}
+	if err != nil {
+		c.logf("warn", "spotify: 保存登录状态失败: %v", err)
+	}
 }
 
 var (

@@ -89,25 +89,31 @@ func init() {
 
 func main() {}
 
-func initPlugin(c *pluginsdk.Context, _ string) error {
+func initPlugin(c *pluginsdk.Context, credential string) error {
 	cfg = Config{}
 	if err := c.Config(&cfg); err != nil {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "invalid plugin config")
 	}
 
-	// 凭据优先级：登录持久化的 KV > 配置文件 sp_dc。
-	spDC := cfg.SpDC
-	if value, found, err := c.KVGet("sp_dc"); err == nil && found {
-		spDC = string(value)
+	if credential == "" {
+		credential = cfg.SpDC
+		if credential == "" {
+			if value, found, err := c.KVGet("sp_dc"); err == nil && found {
+				credential = string(value)
+			}
+		}
 	}
-
-	client = newAPIClient(pluginsdk.NewHTTPClient(), spDC, cfg.Market, loadDevice(c), c)
+	hc := pluginsdk.NewHTTPClient()
+	hc.Transport = limitTransport{base: hc.Transport, kv: c}
+	client = newAPIClient(hc, credential, cfg.Market, loadDevice(c), c)
 	client.log = c.Log
 	return nil
 }
 
-// authRequired 把 sp_dc 失效报告为未登录，宿主据此暂停下载并提醒；其余失败按普通错误上报。
-func authRequired(err error) error {
+func providerError(err error) error {
+	if errors.Is(err, errRateLimited) {
+		return pluginsdk.Fail(pluginsdk.CodeRateLimited, errRateLimited.Error())
+	}
 	if errors.Is(err, errSpDCInvalid) {
 		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, err.Error())
 	}

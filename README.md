@@ -48,8 +48,10 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 ### sp_dc
 
 登录 open.spotify.com 后从浏览器 Cookie 里取 `sp_dc`，填进配置或用
-`/login spotify token` 提交（凭据写回配置文件并保存到 KV，KV 中的值优先于配置文件）。失效时
-`auth.status` 会报未登录，宿主暂停下载并提醒管理员。
+`/login spotify token` 提交（凭据写回配置文件并保存到 KV，配置为空时读取 KV）。失效时
+`auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，后续搜索直接提示登录，定时检查仍会复核。
+
+同一个接口返回 HTTP 429 后，各实例按 Retry-After 暂停请求。响应未指定等待时间时，插件先冷却 30 秒。
 
 ### Widevine 设备（.wvd）
 

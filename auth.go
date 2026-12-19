@@ -7,15 +7,15 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-// authenticator 实现 pluginsdk.Authenticator 与 AuthSubmitter：只支持提交 sp_dc 登录。
+// authenticator 实现 pluginsdk.Authenticator 与 AuthSubmitter：提交 sp_dc 登录。
 type authenticator struct{}
 
 func (authenticator) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 	if !client.configured() {
 		return pluginsdk.AuthStatus{}, nil
 	}
-	// 只有换到匿名 token 才算未登录；网络等错误交给宿主跳过本轮检查。
-	_, err := client.webAuth(context.Background())
+	// 网络错误交给宿主跳过本轮检查。
+	_, err := client.cachedAuth(context.Background(), true)
 	switch {
 	case err == nil:
 		return pluginsdk.AuthStatus{Authenticated: true}, nil
@@ -40,12 +40,10 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 	if token == "" {
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
-	prev := client.spDC
-	client.spDC = token
-	client.dropToken()
-	if _, err := client.webAuth(context.Background()); err != nil {
-		client.spDC = prev
-		client.dropToken()
+	candidate := *client
+	candidate.spDC = token
+	candidate.auth = WebAuth{}
+	if _, err := candidate.refreshAuth(context.Background()); err != nil {
 		if errors.Is(err, errSpDCInvalid) {
 			return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 		}
@@ -60,7 +58,7 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.spDC = credential
-	client.dropToken()
+	client.auth = WebAuth{}
 	if err := c.KVSet("sp_dc", []byte(credential)); err != nil {
 		c.Log(pluginsdk.LevelWarn, "保存 sp_dc 失败: "+err.Error())
 	}
