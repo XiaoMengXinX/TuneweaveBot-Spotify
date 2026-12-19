@@ -35,10 +35,9 @@ func (t limitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	v := resp.Header.Get("Retry-After")
 	until, err := http.ParseTime(v)
 	if err != nil {
-		// 实测部分 429 不带 Retry-After，同一首歌的后续请求会继续触发限流。
 		seconds, err := strconv.ParseUint(v, 10, 32)
-		if err != nil {
-			seconds = 30
+		if err != nil || seconds == 0 {
+			return nil, errRateLimited
 		}
 		until = time.Now().Add(time.Duration(seconds) * time.Second)
 	}

@@ -287,7 +287,7 @@ func TestRateLimitSharedByEndpoint(t *testing.T) {
 			}
 		}
 		want := 2
-		if delay == "0" {
+		if delay != "120" {
 			want = 3
 		}
 		if calls != want {
