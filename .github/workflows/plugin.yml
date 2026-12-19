@@ -21,16 +21,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Test
-        run: |
-          GOOS=wasip1 GOARCH=wasm go vet ./...
-          go test -race ./...
-      - name: Build
+      - name: Test and build
+        env:
+          GOWORK: 'off'
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             export RELEASE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download"
           fi
-          ./build.sh
+          ./build.sh --check
       - uses: actions/upload-artifact@v6
         with:
           name: spotify
