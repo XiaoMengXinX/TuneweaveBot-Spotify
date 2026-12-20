@@ -25,7 +25,7 @@ https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/sp
 
 ### 备用音源
 
-同时启用YouTube Music后，Spotify未登录或会话失效时，关键词搜索会转到YouTube Music。发送Spotify单曲链接时，Bot会尝试匹配同一录音。匹配失败可用 `/search ytm 歌名 艺人` 手动选歌。重新登录后恢复Spotify音源。
+同时启用YouTube Music后，Spotify未登录或会话失效时，关键词搜索会转到YouTube Music。发送Spotify单曲链接时，Bot会尝试匹配同一首歌曲。匹配失败可用 `/search ytm 歌名 艺人` 手动选歌。重新登录后恢复Spotify音源。
 
 ## 可选配置
 
