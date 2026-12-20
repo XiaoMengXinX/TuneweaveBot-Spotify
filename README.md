@@ -51,7 +51,6 @@ https://github.com/XiaoMengXinX/TuneweaveBot-Spotify/releases/latest/download/sp
 fs_dir = "./plugin-fs"   # 只读挂进沙箱的目录，wvd_path 相对它解析
 
 [plugins.spotify]
-sp_dc = ""               # open.spotify.com Cookie 里的 sp_dc；留空可用 /login spotify token 提交
 wvd_path = "spotify.wvd" # Widevine L3 设备文件，相对 [plugins] fs_dir
 market = "US"            # 歌词请求的地区代码（ISO 3166-1 alpha-2）
 instances = 2            # 常驻实例数（搜索/匹配），上限 4；下载并发由 [download] concurrency 控制
@@ -59,9 +58,11 @@ instances = 2            # 常驻实例数（搜索/匹配），上限 4；下�
 
 ### sp_dc
 
-登录 open.spotify.com 后从浏览器 Cookie 里取 `sp_dc`，填进配置或用
-`/login spotify token` 提交（凭据写回配置文件并保存到 KV，配置为空时读取 KV）。失效时
-`auth.status` 会报未登录，宿主暂停下载并提醒管理员。失效状态按凭据在实例间共享，未安装备用插件时搜索会提示登录，定时检查仍会复核。
+登录 `open.spotify.com` 后，从浏览器Cookie中复制 `sp_dc` 的值。管理员私聊发送 `/login spotify token`，用该值回复Bot的提示消息，也可在管理面板选择Spotify登录并粘贴该值。
+
+从TuneweaveBot `v1.0.0-beta.15` 起，登录凭据保存在SQLite的插件KV中。宿主仅在数据库缺少主凭据键时导入旧配置的 `sp_dc`。确认登录有效后可删除配置中的旧值。管理员私聊发送 `/logout spotify` 可清除共享凭据和缓存的访问令牌，重启后仍保持退出状态。
+
+确认凭据失效后，宿主会暂停Spotify的新下载，默认提醒管理员。失效状态按凭据在实例间共享，未安装备用插件时搜索会提示登录，定时检查仍会复核。
 
 启用备用音源时，登录失效会使关键词搜索切换到YouTube Music。指定单曲需通过[同曲匹配](https://github.com/XiaoMengXinX/TuneweaveBot/blob/master/plugins/README.md#6-登录auth)，并由YouTube Music返回可用音频。上传和缓存归到实际音源。重新登录后恢复Spotify。
 
