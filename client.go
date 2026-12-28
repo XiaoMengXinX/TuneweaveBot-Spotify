@@ -17,6 +17,8 @@ import (
 	"time"
 
 	widevine "github.com/iyear/gowidevine"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
 const (
@@ -161,7 +163,7 @@ func (c *apiClient) refreshAuth(ctx context.Context, owner string, until time.Ti
 	var result *cachedToken
 	defer func() {
 		if err := c.finishRefresh(owner, until.UnixNano(), result); err != nil {
-			c.logf("warn", "spotify: 保存登录状态失败: %v", err)
+			c.logf(pluginsdk.LevelWarn, "保存登录状态失败")
 		}
 	}()
 	next, err := c.mint(ctx)
@@ -195,7 +197,7 @@ func (c *apiClient) finishRefresh(owner string, until int64, result *cachedToken
 func (c *apiClient) mint(ctx context.Context) (cachedToken, error) {
 	wt, err := mintWebToken(ctx, c.http, c.spDC)
 	if wt != nil {
-		c.logf("debug", "spotify: 换取 web token: %s", strings.Join(wt.Steps, "；"))
+		c.logf(pluginsdk.LevelDebug, "获取 Web Token：%s", strings.Join(wt.Steps, "；"))
 	}
 	token := cachedToken{Owner: c.tokenOwner()}
 	if err != nil {
@@ -203,7 +205,7 @@ func (c *apiClient) mint(ctx context.Context) (cachedToken, error) {
 		return token, err
 	}
 	if wt.TOTPWarning != "" {
-		c.logf("warn", "spotify: %s", wt.TOTPWarning)
+		c.logf(pluginsdk.LevelWarn, "%s", wt.TOTPWarning)
 	}
 	token.Auth = WebAuth{Bearer: wt.AccessToken, ClientToken: wt.ClientToken}
 	if wt.ExpiresAtMs > 0 {
@@ -241,12 +243,12 @@ func (c *apiClient) withToken(ctx context.Context, do func(WebAuth) error) error
 	if err = do(auth); !errors.Is(err, errTokenRejected) {
 		return err
 	}
-	c.logf("warn", "spotify: %v，换新 token 后重试", err)
+	c.logf(pluginsdk.LevelWarn, "请求被拒绝，刷新 Web Token 后重试")
 	if auth, err = c.cachedAuth(ctx, false, auth.Bearer); err != nil {
 		return err
 	}
 	if err = do(auth); errors.Is(err, errTokenRejected) {
-		c.logf("error", "spotify: 已换到有效的非匿名 token（sp_dc 正常），请求仍失败: %v", err)
+		c.logf(pluginsdk.LevelError, "已刷新 Web Token，请求仍被拒绝")
 		return fmt.Errorf("spotify: %s（已换新 token 重试，sp_dc 正常）", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
 	}
 	return err

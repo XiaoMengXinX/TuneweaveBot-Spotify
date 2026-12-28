@@ -435,9 +435,9 @@ func decryptMP4Stream(r io.Reader, keys []*widevine.Key, w io.Writer) error {
 func describeFiles(files []wvFile) string {
 	parts := make([]string, 0, len(files))
 	for _, f := range files {
-		parts = append(parts, fmt.Sprintf("%dk(format %s)", f.Bitrate/1000, f.Format))
+		parts = append(parts, fmt.Sprintf("%d kbps（格式 %s）", f.Bitrate/1000, f.Format))
 	}
-	return strings.Join(parts, ", ")
+	return strings.Join(parts, "、")
 }
 
 // DownloadAndDecrypt 把解密后的 MP4(AAC) 写入 dst，返回实际码率（bps）。
@@ -449,12 +449,12 @@ func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Clie
 	}
 
 	candidates := selectMP4Candidates(files, preferredBitrate)
-	c.Log(pluginsdk.LevelDebug, fmt.Sprintf("spotify: %s 可用 MP4 %d 个，按顺序尝试 %s", trackID, len(files), describeFiles(candidates)))
+	c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 有 %d 个可用 MP4 音源，尝试顺序：%s", trackID, len(files), describeFiles(candidates)))
 	var attemptErrs []error
 	defer func() {
-		// 回落到较低码率时记录前面失败的原因
+		// 只记录跳过的音源，底层错误可能包含签名地址。
 		if err == nil && len(attemptErrs) > 0 {
-			c.Log(pluginsdk.LevelDebug, fmt.Sprintf("spotify: %s 使用 %dk，跳过的码率: %v", trackID, bitrate/1000, errors.Join(attemptErrs...)))
+			c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 使用 %d kbps，跳过的音源：%s", trackID, bitrate/1000, describeFiles(candidates[:len(attemptErrs)])))
 		}
 	}()
 	for _, file := range candidates {

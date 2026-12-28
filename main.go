@@ -131,12 +131,12 @@ func loadDevice(c *pluginsdk.Context) *widevine.Device {
 		if dev, err := LoadWVDeviceFile(cfg.WVDPath); err == nil {
 			return dev
 		} else {
-			c.Log(pluginsdk.LevelWarn, "加载 wvd_path 失败，回落内置设备: "+err.Error())
+			c.Log(pluginsdk.LevelWarn, "加载 wvd_path 指定的设备失败，改用内置设备")
 		}
 	}
 	dev, err := builtinDevice()
 	if err != nil {
-		c.Log(pluginsdk.LevelWarn, "内置 Widevine 设备不可用，音频下载将失败: "+err.Error())
+		c.Log(pluginsdk.LevelWarn, "内置 Widevine 设备不可用，无法下载音频")
 		return nil
 	}
 	return dev

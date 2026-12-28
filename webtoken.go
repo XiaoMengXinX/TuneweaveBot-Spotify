@@ -102,8 +102,6 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 	res := &WebTokenResult{}
 	add := func(f string, a ...any) { res.Steps = append(res.Steps, fmt.Sprintf(f, a...)) }
 
-	add("sp_dc 长度 %d", len(spDC))
-
 	// 1) 服务器时间
 	stReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://open.spotify.com/api/server-time", nil)
 	cookieHeaders(stReq, spDC)
@@ -167,7 +165,7 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 		res.TOTPWarning = fmt.Sprintf("TOTP 密钥 v%s（来源 %s）已过期（totpVerExpired=%s，有效期至 %s），需更新密钥", ver, source, tj.TOTPVerExpired, tj.TOTPValidUntil)
 		add("%s", res.TOTPWarning)
 	}
-	add("web token 有效（长度 %d，到期 %s）", len(tj.AccessToken), time.UnixMilli(tj.AccessTokenExpirationTimestampMs).UTC().Format(time.RFC3339))
+	add("Web Token 有效（到期时间 %s）", time.UnixMilli(tj.AccessTokenExpirationTimestampMs).UTC().Format(time.RFC3339))
 	res.AccessToken = tj.AccessToken
 	res.ClientID = tj.ClientID
 	res.ExpiresAtMs = tj.AccessTokenExpirationTimestampMs
@@ -176,9 +174,9 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 	if tj.ClientID != "" {
 		if ct, cterr := fetchWebClientToken(ctx, hc, tj.ClientID); cterr == nil {
 			res.ClientToken = ct
-			add("client-token 有效（长度 %d）", len(ct))
+			add("Client Token 有效")
 		} else {
-			add("client-token 获取失败（继续使用 web token）: %v", cterr)
+			add("获取 Client Token 失败，继续使用 Web Token")
 		}
 	}
 	return res, nil

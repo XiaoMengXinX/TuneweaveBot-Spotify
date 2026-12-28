@@ -104,10 +104,11 @@ func TestPersistentRejectionStopsAfterRetry(t *testing.T) {
 	if err == nil || errors.Is(err, errSpDCInvalid) || errors.Is(err, errTokenRejected) || *minted != 2 {
 		t.Fatalf("err = %v, minted = %d", err, *minted)
 	}
-	if !strings.Contains(err.Error(), "pathfinder getTrack HTTP 403") || !strings.Contains(err.Error(), "sp_dc 正常") {
+	if !strings.Contains(err.Error(), "pathfinder getTrack HTTP 403") || !strings.Contains(err.Error(), "sp_dc 正常") || strings.Contains(err.Error(), "forbidden") {
 		t.Errorf("err = %v", err)
 	}
-	if len(logs) != 2 || !strings.HasPrefix(logs[0], "warn: ") || !strings.HasPrefix(logs[1], "error: ") {
+	if len(logs) != 2 || !strings.HasPrefix(logs[0], "warn: ") || !strings.HasPrefix(logs[1], "error: ") ||
+		strings.Contains(strings.Join(logs, " "), "forbidden") {
 		t.Errorf("logs = %q", logs)
 	}
 }
