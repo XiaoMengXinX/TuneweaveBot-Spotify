@@ -104,7 +104,7 @@ func resolveMP4Files(ctx context.Context, hc *http.Client, auth WebAuth, trackID
 		return nil, fmt.Errorf("track-playback request: %w", err)
 	}
 	if tokenRejected(status) {
-		return nil, rejectedErr("track-playback", status, raw)
+		return nil, rejectedErr("track-playback", status)
 	}
 	if status != 200 {
 		return nil, fmt.Errorf("track-playback HTTP %d: %s", status, snippet(raw))
@@ -172,7 +172,7 @@ func storageResolveMP4(ctx context.Context, hc *http.Client, auth WebAuth, fileI
 		return "", fmt.Errorf("storage-resolve request: %w", err)
 	}
 	if tokenRejected(status) {
-		return "", rejectedErr("storage-resolve", status, raw)
+		return "", rejectedErr("storage-resolve", status)
 	}
 	if status != 200 {
 		return "", fmt.Errorf("storage-resolve[%s] HTTP %d: %s", format, status, snippet(raw))
@@ -274,7 +274,7 @@ func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, devic
 		return nil, fmt.Errorf("license post: %w", err)
 	}
 	if tokenRejected(status) {
-		return nil, rejectedErr("license", status, body)
+		return nil, rejectedErr("license", status)
 	}
 	if status != 200 {
 		diag := fmt.Sprintf("HTTP %d", status)

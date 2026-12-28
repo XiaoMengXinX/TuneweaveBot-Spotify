@@ -227,8 +227,8 @@ func tokenRejected(status int) bool {
 	return status == http.StatusBadRequest || status == http.StatusUnauthorized
 }
 
-func rejectedErr(what string, status int, body []byte) error {
-	return fmt.Errorf("%s HTTP %d: %s: %w", what, status, snippet(body), errTokenRejected)
+func rejectedErr(what string, status int) error {
+	return fmt.Errorf("%s HTTP %d: %w", what, status, errTokenRejected)
 }
 
 // withToken 用当前 web-player token 执行 do；token 被拒时换新 token 重试一次。
@@ -297,7 +297,7 @@ func (c *apiClient) pathfinderOnce(ctx context.Context, auth WebAuth, operation,
 	case http.StatusNotFound:
 		return errNotFound
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
-		return rejectedErr("pathfinder "+operation, resp.StatusCode, data)
+		return rejectedErr("pathfinder "+operation, resp.StatusCode)
 	default:
 		return fmt.Errorf("spotify: pathfinder %s 返回 %d", operation, resp.StatusCode)
 	}
@@ -524,7 +524,7 @@ func (c *apiClient) lyricsOnce(ctx context.Context, auth WebAuth, id string) (st
 	case http.StatusForbidden, http.StatusNotFound: // 无歌词
 		return "", nil
 	case http.StatusBadRequest, http.StatusUnauthorized:
-		return "", rejectedErr("lyrics", resp.StatusCode, data)
+		return "", rejectedErr("lyrics", resp.StatusCode)
 	default:
 		return "", fmt.Errorf("spotify: lyrics 返回 %d", resp.StatusCode)
 	}
