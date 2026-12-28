@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -96,7 +97,7 @@ func TestPersistentRejectionStopsAfterRetry(t *testing.T) {
 	})
 	var logs []string
 	c.log = func(level, msg string) {
-		if level != "debug" {
+		if level != "debug" || strings.Contains(msg, "刷新 Web Token 后重试") {
 			logs = append(logs, level+": "+msg)
 		}
 	}
@@ -104,10 +105,10 @@ func TestPersistentRejectionStopsAfterRetry(t *testing.T) {
 	if err == nil || errors.Is(err, errSpDCInvalid) || errors.Is(err, errTokenRejected) || *minted != 2 {
 		t.Fatalf("err = %v, minted = %d", err, *minted)
 	}
-	if !strings.Contains(err.Error(), "pathfinder getTrack HTTP 403") || !strings.Contains(err.Error(), "sp_dc 正常") || strings.Contains(err.Error(), "forbidden") {
+	if !strings.Contains(err.Error(), "pathfinder getTrack HTTP 403") || !strings.Contains(err.Error(), "重试仍被拒绝") || strings.Contains(err.Error(), "forbidden") {
 		t.Errorf("err = %v", err)
 	}
-	if len(logs) != 2 || !strings.HasPrefix(logs[0], "warn: ") || !strings.HasPrefix(logs[1], "error: ") ||
+	if len(logs) != 1 || !strings.HasPrefix(logs[0], "debug: ") || !strings.Contains(logs[0], "HTTP 403") ||
 		strings.Contains(strings.Join(logs, " "), "forbidden") {
 		t.Errorf("logs = %q", logs)
 	}
@@ -220,8 +221,14 @@ func TestWebTokenFromCookieClassifiesErrors(t *testing.T) {
 		}, true, "匿名"},
 		{"400 wrong totp", func() (*http.Response, error) { return reply(http.StatusBadRequest, "Unauthorized request"), nil }, false, "拒绝 TOTP"},
 		{"500", func() (*http.Response, error) { return reply(http.StatusInternalServerError, ""), nil }, false, "HTTP 500"},
-		{"bad body", func() (*http.Response, error) { return reply(http.StatusOK, "not json"), nil }, false, "无法解析"},
-		{"network", func() (*http.Response, error) { return nil, errors.New("timeout") }, false, "timeout"},
+		{"bad body", func() (*http.Response, error) { return reply(http.StatusOK, `{"accessToken":"sensitive"`), nil }, false, "无法解析"},
+		{"truncated", func() (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+		}, false, "unexpected EOF"},
+		{"network", func() (*http.Response, error) { return nil, context.DeadlineExceeded }, false, "context deadline exceeded"},
+		{"redirect", func() (*http.Response, error) {
+			return nil, errors.New("invalid Location: https://example.com/?token=sensitive")
+		}, false, "获取 Web Token 失败"},
 	} {
 		hc := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
@@ -233,7 +240,7 @@ func TestWebTokenFromCookieClassifiesErrors(t *testing.T) {
 			return reply(http.StatusNotFound, ""), nil
 		})}
 		_, err := WebTokenFromCookie(context.Background(), hc, "dc")
-		if err == nil || errors.Is(err, errSpDCInvalid) != c.wantInvalid || !strings.Contains(err.Error(), c.wantMsg) {
+		if err == nil || errors.Is(err, errSpDCInvalid) != c.wantInvalid || !strings.Contains(err.Error(), c.wantMsg) || strings.Contains(err.Error(), "sensitive") {
 			t.Errorf("%s: err = %v, want invalid=%v containing %q", c.name, err, c.wantInvalid, c.wantMsg)
 		}
 	}
@@ -266,16 +273,6 @@ func TestWebTokenStepsAndTOTPWarning(t *testing.T) {
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestSnippetSingleLine(t *testing.T) {
-	got := snippet([]byte("{\n  \"error\": {\n    \"status\": 401\n  }\n}\n"))
-	if got != `{ "error": { "status": 401 } }` {
-		t.Errorf("snippet = %q", got)
-	}
-	if long := snippet([]byte(strings.Repeat("字", 300))); len([]rune(long)) != 201 || !strings.HasSuffix(long, "…") {
-		t.Errorf("长响应应按字符截断，得到 %d 个字符", len([]rune(long)))
-	}
-}
 
 func TestRejectedCookieIsRecheckedOnlyByStatus(t *testing.T) {
 	orig := mintWebToken
@@ -434,6 +431,16 @@ func TestRateLimitCleanup(t *testing.T) {
 			t.Fatalf("calls=%d kv=%s", calls, kv)
 		}
 	})
+}
+
+func TestPathfinderDiagnostics(t *testing.T) {
+	c, _ := newTestClient(t, []string{"valid"}, func(string, *http.Request) *http.Response {
+		return reply(http.StatusOK, `{"errors":[{"message":"busy","extensions":{"code":"E_RETRY","trace":"private"}}]}`)
+	})
+	_, err := c.getTrack(t.Context(), "id")
+	if err == nil || !strings.Contains(err.Error(), "E_RETRY busy") || strings.Contains(err.Error(), "private") {
+		t.Fatal(err)
+	}
 }
 
 func TestGetTrackGraphQLErrors(t *testing.T) {

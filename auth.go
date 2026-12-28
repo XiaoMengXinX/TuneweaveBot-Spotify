@@ -52,7 +52,7 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 	}
 	if raw, err := json.Marshal(next); err == nil {
 		if err := client.kv.KVSet(tokenKVKey, raw); err != nil {
-			client.logf(pluginsdk.LevelWarn, "保存登录状态失败")
+			client.logf(pluginsdk.LevelWarn, "保存登录状态失败：%v", err)
 		}
 	}
 	return &pluginsdk.AuthState{

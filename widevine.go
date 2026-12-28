@@ -61,7 +61,10 @@ func getRawAuth(ctx context.Context, hc *http.Client, url string, auth WebAuth) 
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusOK && err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("读取响应失败：%w", err)
+	}
 	return b, resp.StatusCode, nil
 }
 
@@ -107,11 +110,11 @@ func resolveMP4Files(ctx context.Context, hc *http.Client, auth WebAuth, trackID
 		return nil, rejectedErr("track-playback", status)
 	}
 	if status != 200 {
-		return nil, fmt.Errorf("track-playback HTTP %d: %s", status, snippet(raw))
+		return nil, fmt.Errorf("track-playback HTTP %d", status)
 	}
 	var tp trackPlaybackResp
 	if err := json.Unmarshal(raw, &tp); err != nil {
-		return nil, fmt.Errorf("track-playback decode: %w (raw: %s)", err, snippet(raw))
+		return nil, fmt.Errorf("解析 track-playback 响应失败：%w", err)
 	}
 	var files []wvFile
 	seen := map[string]bool{}
@@ -129,7 +132,7 @@ func resolveMP4Files(ctx context.Context, hc *http.Client, auth WebAuth, trackID
 		}
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no MP4 (Widevine) files in manifest (raw: %s)", snippet(raw))
+		return nil, errors.New("音频清单中没有可用的 MP4 文件")
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Bitrate > files[j].Bitrate })
 	return files, nil
@@ -163,7 +166,7 @@ func selectMP4Candidates(files []wvFile, preferredBitrate int) []wvFile {
 
 func storageResolveMP4(ctx context.Context, hc *http.Client, auth WebAuth, fileID, format string) (string, error) {
 	if format == "" {
-		return "", fmt.Errorf("storage-resolve: empty format id for file %s", fileID)
+		return "", errors.New("storage-resolve 未返回格式 ID")
 	}
 	srURL := fmt.Sprintf("%s/storage-resolve/v2/files/audio/interactive/%s/%s?version=10000000&product=9&platform=39&alt=json",
 		spclientHost, format, fileID)
@@ -175,14 +178,13 @@ func storageResolveMP4(ctx context.Context, hc *http.Client, auth WebAuth, fileI
 		return "", rejectedErr("storage-resolve", status)
 	}
 	if status != 200 {
-		return "", fmt.Errorf("storage-resolve[%s] HTTP %d: %s", format, status, snippet(raw))
+		return "", fmt.Errorf("storage-resolve[%s] HTTP %d", format, status)
 	}
 	var sr struct {
-		Result string   `json:"result"`
 		CDNURL []string `json:"cdnurl"`
 	}
 	if json.Unmarshal(raw, &sr) != nil || len(sr.CDNURL) == 0 {
-		return "", fmt.Errorf("storage-resolve[%s] no cdn urls (result=%s)", format, sr.Result)
+		return "", fmt.Errorf("storage-resolve[%s] 未返回有效的 CDN 地址", format)
 	}
 	return sr.CDNURL[0], nil
 }
@@ -192,7 +194,7 @@ func storageResolveMP4(ctx context.Context, hc *http.Client, auth WebAuth, fileI
 func buildSpotifyPSSH(fileID string) ([]byte, error) {
 	raw, err := hex.DecodeString(fileID)
 	if err != nil || len(raw) < 16 {
-		return nil, fmt.Errorf("bad file id for pssh: %q", fileID)
+		return nil, errors.New("音频文件 ID 格式无效")
 	}
 	psshData := &widevinepb.WidevinePsshData{
 		Algorithm:        widevinepb.WidevinePsshData_AESCTR.Enum(),
@@ -222,7 +224,7 @@ var widevineSystemID = []byte{
 	0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed,
 }
 
-func postLicense(ctx context.Context, hc *http.Client, auth WebAuth, payload []byte) ([]byte, int, http.Header, error) {
+func postLicense(ctx context.Context, hc *http.Client, auth WebAuth, payload []byte) ([]byte, int, error) {
 	licURL := fmt.Sprintf("%s/widevine-license/v1/audio/license", spclientHost)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, licURL, bytes.NewReader(payload))
 	ApplyWebAuthHeaders(req, auth)
@@ -230,34 +232,18 @@ func postLicense(ctx context.Context, hc *http.Client, auth WebAuth, payload []b
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return body, resp.StatusCode, resp.Header, nil
-}
-
-// fetchProductState 返回账号等级（free/premium 等），用于诊断 license 失败。
-func fetchProductState(ctx context.Context, hc *http.Client, auth WebAuth) (string, error) {
-	url := spclientHost + "/melody/v1/product_state"
-	body, status, err := getRawAuth(ctx, hc, url, auth)
-	if err != nil {
-		return "", err
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, nil
 	}
-	if status != 200 {
-		return "", fmt.Errorf("product_state HTTP %d", status)
-	}
-	var ps struct {
-		Product string `json:"product"`
-	}
-	if err := json.Unmarshal(body, &ps); err != nil {
-		return "", fmt.Errorf("product_state decode: %w", err)
-	}
-	return ps.Product, nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return body, resp.StatusCode, err
 }
 
 // acquireContentKey 以非 privacy 模式请求 STREAMING license，返回 CONTENT key。
-func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, device *widevine.Device, psshBytes []byte, bitrate int) ([]*widevine.Key, error) {
+func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, device *widevine.Device, psshBytes []byte) ([]*widevine.Key, error) {
 	pssh, err := widevine.NewPSSH(psshBytes)
 	if err != nil {
 		return nil, fmt.Errorf("parse pssh: %w", err)
@@ -269,7 +255,7 @@ func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, devic
 		return nil, fmt.Errorf("license challenge: %w", err)
 	}
 
-	body, status, hdr, err := postLicense(ctx, hc, auth, challenge)
+	body, status, err := postLicense(ctx, hc, auth, challenge)
 	if err != nil {
 		return nil, fmt.Errorf("license post: %w", err)
 	}
@@ -277,31 +263,7 @@ func acquireContentKey(ctx context.Context, hc *http.Client, auth WebAuth, devic
 		return nil, rejectedErr("license", status)
 	}
 	if status != 200 {
-		diag := fmt.Sprintf("HTTP %d", status)
-		for _, h := range []string{"Www-Authenticate", "X-Error-Code", "X-Spotify-Error", "Retry-After", "Content-Type", "Cf-Mitigated"} {
-			if v := hdr.Get(h); v != "" {
-				diag += fmt.Sprintf(" | %s=%s", h, v)
-			}
-		}
-		if len(body) > 0 {
-			diag += " | body=" + snippet(body)
-		}
-		if status == 403 && len(body) == 0 {
-			if prod, perr := fetchProductState(ctx, hc, auth); perr == nil && prod != "" {
-				if prod != "premium" {
-					if bitrate > 128000 {
-						diag += fmt.Sprintf(" — account product=%q; AAC %dk requires Premium. Retrying AAC 128k may succeed.", prod, bitrate/1000)
-					} else {
-						diag += fmt.Sprintf(" — account product=%q. AAC %dk is normally available to free accounts; the Widevine device may be revoked or the token may be rejected.", prod, bitrate/1000)
-					}
-				} else {
-					diag += " — account is premium, so this is a blocklisted/revoked Widevine device. Supply a non-revoked .wvd (KeyDive from a physical Android 13/14+ device) via [plugins.spotify] wvd_path."
-				}
-			} else {
-				diag += " — bare 403; the requested quality may be unavailable for this account, or the Widevine device/token was rejected."
-			}
-		}
-		return nil, fmt.Errorf("license %s", diag)
+		return nil, fmt.Errorf("license HTTP %d", status)
 	}
 	keys, err := parseLicense(body)
 	if err != nil {
@@ -468,7 +430,7 @@ func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Clie
 			attemptErrs = append(attemptErrs, fmt.Errorf("%dk build pssh: %w", file.Bitrate/1000, psshErr))
 			continue
 		}
-		keys, keyErr := acquireContentKey(ctx, hc, auth, device, psshBytes, file.Bitrate)
+		keys, keyErr := acquireContentKey(ctx, hc, auth, device, psshBytes)
 		if keyErr != nil {
 			attemptErrs = append(attemptErrs, fmt.Errorf("%dk license: %w", file.Bitrate/1000, keyErr))
 			continue

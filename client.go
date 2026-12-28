@@ -113,7 +113,7 @@ func (c *apiClient) cachedAuth(ctx context.Context, recheck bool, rejected strin
 			continue
 		}
 		if waiting && cached.Owner != "" && cached.Owner != owner && cached.Refreshing[owner] == 0 {
-			return WebAuth{}, errors.New("spotify: 等待刷新期间登录账号已变更")
+			return WebAuth{}, errors.New("等待刷新期间登录账号已变更")
 		}
 		if cached.Owner == owner {
 			if cached.Invalid && !recheck {
@@ -163,7 +163,7 @@ func (c *apiClient) refreshAuth(ctx context.Context, owner string, until time.Ti
 	var result *cachedToken
 	defer func() {
 		if err := c.finishRefresh(owner, until.UnixNano(), result); err != nil {
-			c.logf(pluginsdk.LevelWarn, "保存登录状态失败")
+			c.logf(pluginsdk.LevelWarn, "保存登录状态失败：%v", err)
 		}
 	}()
 	next, err := c.mint(ctx)
@@ -243,13 +243,12 @@ func (c *apiClient) withToken(ctx context.Context, do func(WebAuth) error) error
 	if err = do(auth); !errors.Is(err, errTokenRejected) {
 		return err
 	}
-	c.logf(pluginsdk.LevelWarn, "请求被拒绝，刷新 Web Token 后重试")
+	c.logf(pluginsdk.LevelDebug, "%s，刷新 Web Token 后重试", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
 	if auth, err = c.cachedAuth(ctx, false, auth.Bearer); err != nil {
 		return err
 	}
 	if err = do(auth); errors.Is(err, errTokenRejected) {
-		c.logf(pluginsdk.LevelError, "已刷新 Web Token，请求仍被拒绝")
-		return fmt.Errorf("spotify: %s（已换新 token 重试，sp_dc 正常）", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
+		return fmt.Errorf("%s（刷新 Web Token 后重试仍被拒绝）", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
 	}
 	return err
 }
@@ -301,7 +300,7 @@ func (c *apiClient) pathfinderOnce(ctx context.Context, auth WebAuth, operation,
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
 		return rejectedErr("pathfinder "+operation, resp.StatusCode)
 	default:
-		return fmt.Errorf("spotify: pathfinder %s 返回 %d", operation, resp.StatusCode)
+		return fmt.Errorf("pathfinder %s HTTP %d", operation, resp.StatusCode)
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -309,7 +308,7 @@ func (c *apiClient) pathfinderOnce(ctx context.Context, auth WebAuth, operation,
 	return nil
 }
 
-var errNotFound = fmt.Errorf("spotify: 资源不存在")
+var errNotFound = fmt.Errorf("资源不存在")
 
 // apiTrack 是曲目的内部统一结构（由 Pathfinder 响应转换而来）。
 type apiTrack struct {
@@ -446,6 +445,23 @@ func pathfinderID(id, uri string) string {
 	return ""
 }
 
+func pathfinderFailure(action string, raw json.RawMessage) error {
+	var detail struct {
+		Message    string
+		Extensions struct{ Code string }
+	}
+	message := "Pathfinder " + action + "失败"
+	if json.Unmarshal(raw, &detail) == nil {
+		if code := detail.Extensions.Code; code != "" {
+			message += " " + code
+		}
+		if detail.Message != "" {
+			message += " " + detail.Message
+		}
+	}
+	return errors.New(message)
+}
+
 func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) {
 	var resp struct {
 		Errors []json.RawMessage `json:"errors"`
@@ -459,7 +475,7 @@ func (c *apiClient) getTrack(ctx context.Context, id string) (*apiTrack, error) 
 	t := resp.Data.Track.toAPITrack()
 	if t.ID == "" {
 		if len(resp.Errors) != 0 {
-			return nil, errors.New("spotify: Pathfinder getTrack 查询失败")
+			return nil, pathfinderFailure("getTrack 查询", resp.Errors[0])
 		}
 		return nil, errNotFound
 	}
@@ -488,7 +504,7 @@ func (c *apiClient) search(ctx context.Context, keyword string, limit, offset in
 	}
 	raw := resp.Data.SearchV2.TracksV2.Items
 	if len(resp.Errors) != 0 && raw == nil {
-		return nil, 0, errors.New("spotify: Pathfinder 搜索失败")
+		return nil, 0, pathfinderFailure("搜索", resp.Errors[0])
 	}
 	items := make([]apiTrack, 0, len(raw))
 	for _, it := range raw {
@@ -520,7 +536,7 @@ func (c *apiClient) lyricsOnce(ctx context.Context, auth WebAuth, id string) (st
 		return "", err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusForbidden, http.StatusNotFound: // 无歌词
@@ -528,7 +544,10 @@ func (c *apiClient) lyricsOnce(ctx context.Context, auth WebAuth, id string) (st
 	case http.StatusBadRequest, http.StatusUnauthorized:
 		return "", rejectedErr("lyrics", resp.StatusCode)
 	default:
-		return "", fmt.Errorf("spotify: lyrics 返回 %d", resp.StatusCode)
+		return "", fmt.Errorf("歌词请求返回 HTTP %d", resp.StatusCode)
+	}
+	if readErr != nil {
+		return "", fmt.Errorf("读取歌词响应失败：%w", readErr)
 	}
 	var result struct {
 		Lyrics struct {
@@ -540,7 +559,7 @@ func (c *apiClient) lyricsOnce(ctx context.Context, auth WebAuth, id string) (st
 		} `json:"lyrics"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
-		return "", nil
+		return "", fmt.Errorf("解析歌词响应失败：%w", err)
 	}
 	synced := !strings.EqualFold(strings.TrimSpace(result.Lyrics.SyncType), "UNSYNCED")
 	var b strings.Builder

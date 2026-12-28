@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -57,7 +58,7 @@ func (c *apiClient) publicTrack(ctx context.Context, id, locale string) (*plugin
 		return nil, errPublicTrack
 	case http.StatusOK:
 	default:
-		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "Spotify公开曲目信息请求失败: "+resp.Status)
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, fmt.Sprintf("获取公开曲目信息失败（HTTP %d）", resp.StatusCode))
 	}
 	page, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {

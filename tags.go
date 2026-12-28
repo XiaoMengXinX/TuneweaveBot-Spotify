@@ -89,7 +89,7 @@ func getJSON(ctx context.Context, url string, auth WebAuth, out any) error {
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("%s: HTTP %d", url, status)
+		return fmt.Errorf("请求歌曲标签返回 HTTP %d", status)
 	}
 	return json.Unmarshal(body, out)
 }

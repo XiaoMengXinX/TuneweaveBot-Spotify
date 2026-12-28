@@ -49,14 +49,17 @@ func fetchTOTPSecret(ctx context.Context, hc *http.Client) (version string, ciph
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, totpSecretDictURL, nil)
 	if err != nil {
-		return builtin(err.Error())
+		return builtin("创建请求失败")
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return builtin("拉取 git.gay 失败: " + err.Error())
+		return builtin("请求失败：" + providerError(err).Error())
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return builtin("读取失败：" + err.Error())
+	}
 	var dict map[string][]int
 	if json.Unmarshal(b, &dict) != nil || len(dict) == 0 {
 		return builtin(fmt.Sprintf("git.gay 返回 HTTP %d，内容无法解析", resp.StatusCode))
@@ -107,15 +110,18 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 	cookieHeaders(stReq, spDC)
 	stResp, err := hc.Do(stReq)
 	if err != nil {
-		return res, fmt.Errorf("server-time: %w", err)
+		return res, fmt.Errorf("获取服务器时间失败：%w", providerError(err))
 	}
-	stBody, _ := io.ReadAll(io.LimitReader(stResp.Body, 1<<16))
+	stBody, err := io.ReadAll(io.LimitReader(stResp.Body, 1<<16))
 	stResp.Body.Close()
+	if err != nil {
+		return res, fmt.Errorf("读取服务器时间失败：%w", err)
+	}
 	var stj struct {
 		ServerTime int64 `json:"serverTime"`
 	}
 	if json.Unmarshal(stBody, &stj) != nil || stj.ServerTime == 0 {
-		return res, fmt.Errorf("server-time parse failed (HTTP %d): %s", stResp.StatusCode, snippet(stBody))
+		return res, fmt.Errorf("服务器时间响应无法解析（HTTP %d）", stResp.StatusCode)
 	}
 	add("server-time %d", stj.ServerTime)
 
@@ -131,9 +137,9 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 	tResp, err := hc.Do(tReq)
 	if err != nil {
 		// 未拿到 /api/token 的响应（超时、DNS 等）属于网络问题，不判定 sp_dc 失效
-		return res, fmt.Errorf("token: %w", err)
+		return res, fmt.Errorf("获取 Web Token 失败：%w", providerError(err))
 	}
-	tBody, _ := io.ReadAll(io.LimitReader(tResp.Body, 1<<16))
+	tBody, readErr := io.ReadAll(io.LimitReader(tResp.Body, 1<<16))
 	tResp.Body.Close()
 	add("/api/token HTTP %d", tResp.StatusCode)
 	// TOTP 先于 sp_dc 校验：400 说明 TOTP 密钥错误，无法据此判断 sp_dc；
@@ -141,11 +147,14 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 	switch tResp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return res, fmt.Errorf("%w: /api/token HTTP 401: %s", errSpDCInvalid, snippet(tBody))
+		return res, fmt.Errorf("%w: /api/token HTTP 401", errSpDCInvalid)
 	case http.StatusBadRequest:
-		return res, fmt.Errorf("/api/token 拒绝 TOTP（密钥 v%s，来源 %s），密钥可能已轮换: %s", ver, source, snippet(tBody))
+		return res, fmt.Errorf("/api/token 拒绝 TOTP（密钥 v%s，来源 %s），密钥可能已轮换", ver, source)
 	default:
-		return res, fmt.Errorf("/api/token HTTP %d: %s", tResp.StatusCode, snippet(tBody))
+		return res, fmt.Errorf("/api/token HTTP %d", tResp.StatusCode)
+	}
+	if readErr != nil {
+		return res, fmt.Errorf("读取 Web Token 响应失败：%w", readErr)
 	}
 	var tj struct {
 		AccessToken                      string `json:"accessToken"`
@@ -153,16 +162,15 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 		IsAnonymous                      bool   `json:"isAnonymous"`
 		AccessTokenExpirationTimestampMs int64  `json:"accessTokenExpirationTimestampMs"`
 		TOTPVerExpired                   string `json:"totpVerExpired"`
-		TOTPValidUntil                   string `json:"totpValidUntil"`
 	}
 	if json.Unmarshal(tBody, &tj) != nil || tj.AccessToken == "" {
-		return res, fmt.Errorf("/api/token 响应无法解析: %s", snippet(tBody))
+		return res, fmt.Errorf("/api/token 响应无法解析")
 	}
 	if tj.IsAnonymous {
 		return res, fmt.Errorf("%w: /api/token 返回匿名 token", errSpDCInvalid)
 	}
 	if tj.TOTPVerExpired != "" {
-		res.TOTPWarning = fmt.Sprintf("TOTP 密钥 v%s（来源 %s）已过期（totpVerExpired=%s，有效期至 %s），需更新密钥", ver, source, tj.TOTPVerExpired, tj.TOTPValidUntil)
+		res.TOTPWarning = fmt.Sprintf("TOTP 密钥 v%s（来源 %s）已过期", ver, source)
 		add("%s", res.TOTPWarning)
 	}
 	add("Web Token 有效（到期时间 %s）", time.UnixMilli(tj.AccessTokenExpirationTimestampMs).UTC().Format(time.RFC3339))
@@ -176,7 +184,7 @@ func WebTokenFromCookie(ctx context.Context, hc *http.Client, spDC string) (*Web
 			res.ClientToken = ct
 			add("Client Token 有效")
 		} else {
-			add("获取 Client Token 失败，继续使用 Web Token")
+			add("获取 Client Token 失败，继续使用 Web Token：%v", providerError(cterr))
 		}
 	}
 	return res, nil
@@ -199,9 +207,12 @@ func fetchWebClientToken(ctx context.Context, hc *http.Client, clientID string) 
 		return "", err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("clienttoken HTTP %d: %s", resp.StatusCode, snippet(b))
+		return "", fmt.Errorf("clienttoken HTTP %d", resp.StatusCode)
+	}
+	if err != nil {
+		return "", fmt.Errorf("读取 Client Token 响应失败：%w", err)
 	}
 	var ctr struct {
 		GrantedToken struct {
@@ -209,7 +220,7 @@ func fetchWebClientToken(ctx context.Context, hc *http.Client, clientID string) 
 		} `json:"granted_token"`
 	}
 	if json.Unmarshal(b, &ctr) != nil || ctr.GrantedToken.Token == "" {
-		return "", fmt.Errorf("clienttoken parse failed: %s", snippet(b))
+		return "", fmt.Errorf("Client Token 响应无法解析")
 	}
 	return ctr.GrantedToken.Token, nil
 }
@@ -223,13 +234,4 @@ func cookieHeaders(req *http.Request, spDC string) {
 	req.Header.Set("Origin", "https://open.spotify.com")
 	req.Header.Set("Referer", "https://open.spotify.com/")
 	req.Header.Set("Accept", "application/json")
-}
-
-// snippet 把响应压成单行并截取前 200 个字符，用于错误信息与日志。
-func snippet(b []byte) string {
-	s := strings.Join(strings.Fields(string(b)), " ")
-	if r := []rune(s); len(r) > 200 {
-		s = string(r[:200]) + "…"
-	}
-	return s
 }

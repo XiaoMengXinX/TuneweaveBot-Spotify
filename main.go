@@ -7,8 +7,12 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/url"
+	"os"
 
 	widevine "github.com/iyear/gowidevine"
 
@@ -120,7 +124,22 @@ func providerError(err error) error {
 		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, err.Error())
 	}
 	if ue, ok := errors.AsType[*url.Error](err); ok {
-		return ue.Err
+		host, _ := errors.AsType[*pluginsdk.Error](ue.Err)
+
+		if sdk, ok := any(host).(interface{ LogCause() error }); ok && host != nil {
+			if cause := sdk.LogCause(); cause != nil {
+				return cause
+			}
+		}
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.EOF} {
+			if errors.Is(ue, cause) || (host != nil && host.Message == cause.Error()) {
+				return cause
+			}
+		}
+		if ue.Timeout() {
+			return context.DeadlineExceeded
+		}
+		return errors.New("HTTP 请求失败")
 	}
 	return err
 }
@@ -131,12 +150,15 @@ func loadDevice(c *pluginsdk.Context) *widevine.Device {
 		if dev, err := LoadWVDeviceFile(cfg.WVDPath); err == nil {
 			return dev
 		} else {
-			c.Log(pluginsdk.LevelWarn, "加载 wvd_path 指定的设备失败，改用内置设备")
+			if path, ok := errors.AsType[*os.PathError](err); ok {
+				err = path.Err
+			}
+			c.Log(pluginsdk.LevelWarn, fmt.Sprintf("加载设备失败，改用内置设备：%v", err))
 		}
 	}
 	dev, err := builtinDevice()
 	if err != nil {
-		c.Log(pluginsdk.LevelWarn, "内置 Widevine 设备不可用，无法下载音频")
+		c.Log(pluginsdk.LevelWarn, "加载内置设备失败："+err.Error())
 		return nil
 	}
 	return dev
