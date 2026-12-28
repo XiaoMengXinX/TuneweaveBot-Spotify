@@ -38,7 +38,7 @@ var (
 )
 
 // pluginVersion 也被 build.sh 读取，写入发布用的 version.json。
-const pluginVersion = "2.1.2"
+const pluginVersion = "2.1.3"
 
 // 构建时由 -ldflags -X 注入；更新地址只在发布构建中注入，本地构建不参与自动更新。
 var (
