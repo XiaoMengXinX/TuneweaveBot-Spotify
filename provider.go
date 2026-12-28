@@ -29,6 +29,16 @@ func (provider) Canonicalize(_ *pluginsdk.Context, ref pluginsdk.Ref) (pluginsdk
 	return makeRef(ref.ID), nil
 }
 
+// 兼容 go.mod 锁定的旧 SDK，发布构建使用最新 SDK。
+func callContext(c *pluginsdk.Context) (context.Context, context.CancelFunc) {
+	if host, ok := any(c).(interface {
+		CallContext() (context.Context, context.CancelFunc)
+	}); ok {
+		return host.CallContext()
+	}
+	return context.WithCancel(context.Background())
+}
+
 func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	if !client.configured() {
 		return nil, errNotConfigured
@@ -36,7 +46,8 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	if client.device == nil {
 		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "Widevine 设备不可用，无法下载音频")
 	}
-	ctx := context.Background()
+	ctx, cancel := callContext(c)
+	defer cancel()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
 		return nil, providerError(err)
@@ -50,7 +61,7 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	out := &countingWriter{w: sink}
 	// token 被拒只会发生在 license 之前，此时尚未写入 sink，可以安全重试
 	var bitrate int
-	derr := client.withToken(ctx, func(auth WebAuth) (err error) {
+	derr := client.withToken(ctx, func(ctx context.Context, auth WebAuth) (err error) {
 		bitrate, err = DownloadAndDecrypt(ctx, c, client.http, auth, client.device, ref.ID, qualityBitrate, opts, out)
 		return err
 	})
@@ -65,8 +76,6 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	if meta.DurationMs > 0 {
 		bitrate = int(out.n * 8 * 1000 / int64(meta.DurationMs))
 	}
-	// 标签补充信息尽力获取，token 不可用时只缺对应字段
-	auth, _ := client.webAuth(ctx)
 
 	// 不设 Size：宿主以落盘后的明文文件大小为准。
 	return &pluginsdk.Track{
@@ -81,7 +90,7 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 		BitRate:      bitrate,
 		ProviderName: displayName,
 		TagFormat:    pluginsdk.TagFormatID3,
-		TagPayload:   buildTags(ctx, auth, meta),
+		TagPayload:   buildTags(ctx, meta),
 	}, nil
 }
 
@@ -105,8 +114,9 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
-	ctx := context.Background()
+func (provider) Metadata(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
+	ctx, cancel := callContext(c)
+	defer cancel()
 	originalErr := errNotConfigured
 	if client.configured() {
 		meta, err := getTrackOrFail(ctx, ref.ID)
@@ -131,11 +141,13 @@ func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tr
 	return summary, err
 }
 
-func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+func (provider) Search(c *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
 	if !client.configured() {
 		return nil, 0, errNotConfigured
 	}
-	items, total, err := client.search(context.Background(), keyword, limit, offset)
+	ctx, cancel := callContext(c)
+	defer cancel()
+	items, total, err := client.search(ctx, keyword, limit, offset)
 	if err != nil {
 		return nil, 0, providerError(err)
 	}
@@ -152,11 +164,12 @@ func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) 
 	return out, total, nil
 }
 
-func (provider) Lyrics(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
+func (provider) Lyrics(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
 	if !client.configured() {
 		return nil, errNotConfigured
 	}
-	ctx := context.Background()
+	ctx, cancel := callContext(c)
+	defer cancel()
 	meta, err := getTrackOrFail(ctx, ref.ID)
 	if err != nil {
 		return nil, providerError(err)

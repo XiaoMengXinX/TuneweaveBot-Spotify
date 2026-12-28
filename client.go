@@ -233,21 +233,48 @@ func rejectedErr(what string, status int) error {
 	return fmt.Errorf("%s HTTP %d: %w", what, status, errTokenRejected)
 }
 
+// 可选请求和刷新重试给返回结果留出最后一秒。
+const returnReserve = time.Second
+
+func optionalContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(ctx, deadline.Add(-returnReserve))
+	}
+	return context.WithCancel(ctx)
+}
+
 // withToken 用当前 web-player token 执行 do；token 被拒时换新 token 重试一次。
-// 新 token 有效且非匿名时说明 sp_dc 正常，此时仍失败按普通错误返回，不影响登录状态。
-func (c *apiClient) withToken(ctx context.Context, do func(WebAuth) error) error {
+// 刷新后仍被拒绝时按普通错误返回，不影响登录状态。
+func (c *apiClient) withToken(ctx context.Context, do func(context.Context, WebAuth) error) error {
 	auth, err := c.webAuth(ctx)
 	if err != nil {
 		return err
 	}
-	if err = do(auth); !errors.Is(err, errTokenRejected) {
+	if err = do(ctx, auth); !errors.Is(err, errTokenRejected) {
 		return err
+	}
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	rejection := err
+	retryCtx, cancel := optionalContext(ctx)
+	defer cancel()
+	if retryCtx.Err() != nil {
+		c.logf(pluginsdk.LevelDebug, "剩余时间不足，跳过 Web Token 刷新重试")
+		return rejection
 	}
 	c.logf(pluginsdk.LevelDebug, "%s，刷新 Web Token 后重试", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
-	if auth, err = c.cachedAuth(ctx, false, auth.Bearer); err != nil {
+	auth, err = c.cachedAuth(retryCtx, false, auth.Bearer)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(retryCtx.Err(), context.DeadlineExceeded) {
+		return rejection
+	}
+	if err != nil {
 		return err
 	}
-	if err = do(auth); errors.Is(err, errTokenRejected) {
+	if err = do(retryCtx, auth); errors.Is(err, errTokenRejected) {
 		return fmt.Errorf("%s（刷新 Web Token 后重试仍被拒绝）", strings.TrimSuffix(err.Error(), ": "+errTokenRejected.Error()))
 	}
 	return err
@@ -261,7 +288,7 @@ func (c *apiClient) logf(level, format string, args ...any) {
 
 // pathfinderQuery 访问 Pathfinder GQL。web-player token 调用公开 Web API 会被 429。
 func (c *apiClient) pathfinderQuery(ctx context.Context, operation, hash string, variables map[string]any, out any) error {
-	return c.withToken(ctx, func(auth WebAuth) error {
+	return c.withToken(ctx, func(ctx context.Context, auth WebAuth) error {
 		return c.pathfinderOnce(ctx, auth, operation, hash, variables, out)
 	})
 }
@@ -518,7 +545,7 @@ func (c *apiClient) search(ctx context.Context, keyword string, limit, offset in
 
 // lyrics 取 color-lyrics 歌词，拼成 LRC。无歌词或未同步时返回空串。
 func (c *apiClient) lyrics(ctx context.Context, id string) (lrc string, err error) {
-	err = c.withToken(ctx, func(auth WebAuth) error {
+	err = c.withToken(ctx, func(ctx context.Context, auth WebAuth) error {
 		lrc, err = c.lyricsOnce(ctx, auth, id)
 		return err
 	})

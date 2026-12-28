@@ -14,6 +14,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 	widevine "github.com/iyear/gowidevine"
@@ -419,7 +420,11 @@ func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Clie
 			c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 使用 %d kbps，跳过的音源：%s", trackID, bitrate/1000, describeFiles(candidates[:len(attemptErrs)])))
 		}
 	}()
-	for _, file := range candidates {
+	for i, file := range candidates {
+		if deadline, ok := ctx.Deadline(); i > 0 && ok && time.Until(deadline) <= returnReserve {
+			c.Log(pluginsdk.LevelDebug, "剩余时间不足，停止切换音质")
+			break
+		}
 		cdnURL, resolveErr := storageResolveMP4(ctx, hc, auth, file.FileID, file.Format)
 		if resolveErr != nil {
 			attemptErrs = append(attemptErrs, fmt.Errorf("%dk storage-resolve: %w", file.Bitrate/1000, resolveErr))
@@ -442,5 +447,5 @@ func DownloadAndDecrypt(ctx context.Context, c *pluginsdk.Context, hc *http.Clie
 		return file.Bitrate, nil
 	}
 
-	return 0, fmt.Errorf("widevine download failed for all quality candidates: %w", errors.Join(attemptErrs...))
+	return 0, fmt.Errorf("widevine download failed: %w", errors.Join(attemptErrs...))
 }

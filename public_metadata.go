@@ -16,12 +16,16 @@ import (
 
 var embedDataScript = regexp.MustCompile(`<script\b[^>]*\sid=["']__NEXT_DATA__["'][^>]*>`)
 
-func (provider) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.Track, error) {
-	return client.publicTrack(context.Background(), ref.ID, locale)
+func (provider) Release(c *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.Track, error) {
+	ctx, cancel := callContext(c)
+	defer cancel()
+	return client.publicTrack(ctx, ref.ID, locale)
 }
 
-func (provider) Recording(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
-	return client.publicMetadata(context.Background(), ref.ID, locale)
+func (provider) Recording(c *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
+	ctx, cancel := callContext(c)
+	defer cancel()
+	return client.publicMetadata(ctx, ref.ID, locale)
 }
 
 func (c *apiClient) publicMetadata(ctx context.Context, id, locale string) (*pluginsdk.TrackSummary, error) {

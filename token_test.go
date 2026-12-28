@@ -331,7 +331,7 @@ func TestLateRejectionUsesSharedToken(t *testing.T) {
 	c, minted := newTestClient(t, []string{"old", "fresh"}, nil)
 	other := *c
 	attempts := 0
-	err := c.withToken(t.Context(), func(auth WebAuth) error {
+	err := c.withToken(t.Context(), func(_ context.Context, auth WebAuth) error {
 		attempts++
 		if attempts == 1 {
 			if _, err := other.cachedAuth(t.Context(), false, auth.Bearer); err != nil {
@@ -629,4 +629,44 @@ func TestWaitingForRefresh(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRetryWaitPreservesRejection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, minted := newTestClient(t, []string{"old"}, nil)
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		rejected := rejectedErr("pathfinder", http.StatusForbidden)
+		err := c.withToken(ctx, func(_ context.Context, _ WebAuth) error {
+			token, raw, err := c.readToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			token.Refreshing = map[string]int64{c.tokenOwner(): time.Now().Add(time.Minute).UnixNano()}
+			if ok, err := c.swapToken(raw, token); !ok || err != nil {
+				t.Fatal("failed to simulate active refresh")
+			}
+			return rejected
+		})
+		if elapsed := time.Since(start); !errors.Is(err, rejected) || elapsed != time.Second || *minted != 1 {
+			t.Fatalf("err=%v elapsed=%s minted=%d", err, elapsed, *minted)
+		}
+	})
+}
+
+func TestShortCallSkipsRetryAndOptionalTags(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		c, minted := newTestClient(t, []string{"old", "new"}, func(string, *http.Request) *http.Response { return reply(http.StatusForbidden, "") })
+		err := c.pathfinderQuery(ctx, "getTrack", "hash", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 403") || *minted != 1 {
+			t.Fatalf("err = %v, minted = %d", err, *minted)
+		}
+		tags := buildTags(ctx, &apiTrack{Name: "test"})
+		if tags.Title != "test" {
+			t.Fatal("lost base tags")
+		}
+	})
 }

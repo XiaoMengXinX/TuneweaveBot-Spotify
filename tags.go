@@ -40,7 +40,7 @@ type trackCredits struct {
 
 // buildTags 以 GQL 元数据为基础，补充 spclient 的专辑艺人、厂牌、ISRC 等与作曲者。
 // 补充信息只影响标签完整度，获取失败时忽略。
-func buildTags(ctx context.Context, auth WebAuth, meta *apiTrack) pluginsdk.Tags {
+func buildTags(ctx context.Context, meta *apiTrack) pluginsdk.Tags {
 	tags := pluginsdk.Tags{
 		Title:       meta.Name,
 		Artists:     meta.Artists,
@@ -49,6 +49,15 @@ func buildTags(ctx context.Context, auth WebAuth, meta *apiTrack) pluginsdk.Tags
 		TrackNumber: meta.TrackNumber,
 		TrackTotal:  meta.TrackTotal,
 		Copyright:   meta.Copyright,
+	}
+	ctx, cancel := optionalContext(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
+		return tags
+	}
+	auth, err := client.webAuth(ctx)
+	if err != nil {
+		return tags
 	}
 	if gid, err := spotifyIDToHex(meta.ID); err == nil {
 		var st spclientTrack
@@ -69,6 +78,9 @@ func buildTags(ctx context.Context, auth WebAuth, meta *apiTrack) pluginsdk.Tags
 			}
 			tags.Custom = custom
 		}
+	}
+	if ctx.Err() != nil {
+		return tags
 	}
 	var credits trackCredits
 	if getJSON(ctx, spclientHost+"/track-credits-view/v0/experimental/"+meta.ID+"/credits", auth, &credits) == nil {
